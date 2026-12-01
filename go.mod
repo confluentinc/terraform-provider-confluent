@@ -1,6 +1,6 @@
 module github.com/confluentinc/terraform-provider-confluent
 
-go 1.26.10
+go 1.26.11
 
 require (
 	github.com/confluentinc/ccloud-sdk-go-v2/apikeys v0.4.0
