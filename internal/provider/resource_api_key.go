@@ -26,6 +26,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/customdiff"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
 
@@ -65,9 +66,11 @@ func apiKeyResource() *schema.Resource {
 				Optional: true,
 				// Computed: when expires_at is omitted, the server may still set one (an organization's
 				// maximum API key expiration), so the returned value must be accepted into state instead
-				// of being planned away - with ForceNew that would replace the key on every apply.
+				// of being planned away.
+				// Deliberately not ForceNew: expiration is immutable on the API, but silently replacing an
+				// API key would delete a credential that is still in use. Changes are rejected at plan
+				// time instead (see resourceApiKeyExpiresAtDiff).
 				Computed:    true,
-				ForceNew:    true,
 				Description: "The date on which this API key expires, as an ISO 8601 UTC date (for example, \"2026-12-31\"). The key remains valid through the end of this date. If not set, the API key never expires, unless the organization sets a maximum API key expiration, in which case the key expires at that maximum.",
 				ValidateFunc: func(i interface{}, k string) ([]string, []error) {
 					v, ok := i.(string)
@@ -99,7 +102,19 @@ func apiKeyResource() *schema.Resource {
 		// Temporarily disabling this as a stopgap solution. For more details, see:
 		// https://github.com/confluentinc/terraform-provider-confluent/pull/538
 		// CustomizeDiff: customdiff.Sequence(resourceApiKeyManagedResourceDiff),
+		CustomizeDiff: customdiff.Sequence(resourceApiKeyExpiresAtDiff),
 	}
+}
+
+// resourceApiKeyExpiresAtDiff rejects a change to expires_at on an existing API key during `terraform plan`.
+// The API can't change an expiration after creation, and replacing the key instead would issue a new key ID
+// and secret and delete the old key while consumers may still be using it. To change the expiration, create a
+// new confluent_api_key resource, move consumers to it, then remove the old one.
+func resourceApiKeyExpiresAtDiff(_ context.Context, diff *schema.ResourceDiff, _ interface{}) error {
+	if diff.Id() != "" && diff.HasChange(paramExpiresAt) {
+		return fmt.Errorf("error updating API Key %q: %q cannot be changed after the API Key is created; create a new API Key instead", diff.Id(), paramExpiresAt)
+	}
+	return nil
 }
 
 func apiKeyCreate(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {

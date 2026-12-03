@@ -196,7 +196,7 @@ The following arguments are supported:
 
 - `display_name` - (Required String) A human-readable name for the API Key.
 - `description` - (Optional String) A free-form description of the API Account.
-- `expires_at` - (Optional String) The date on which the API Key expires, as an ISO 8601 UTC date (for example, `2026-12-31`). The API Key remains valid through the end of this date. If not set, the API Key never expires, unless the organization sets a maximum API key expiration, in which case the API Key expires at that maximum and `expires_at` reports that date. Changing this attribute forces creation of a new API Key.
+- `expires_at` - (Optional String) The date on which the API Key expires, as an ISO 8601 UTC date (for example, `2026-12-31`). The API Key remains valid through the end of this date. If not set, the API Key never expires, unless the organization sets a maximum API key expiration, in which case the API Key expires at that maximum and `expires_at` reports that date. It can't be changed after the API Key is created: a change to `expires_at` is rejected at plan time. To use a different expiration, create a new `confluent_api_key` resource, move consumers to it, then remove the old one.
 - `disable_wait_for_ready` - (Optional Boolean) An optional flag to disable wait-for-readiness on create. Its primary use case is for Cluster API Keys for private networking options when readiness check fails. Must be unset when importing. Defaults to `false`.
 - `owner` (Required Configuration Block) supports the following:
     - `id` - (Required String) The ID of the owner that the API Key belongs to, for example, `sa-abc123` or `u-abc123`.

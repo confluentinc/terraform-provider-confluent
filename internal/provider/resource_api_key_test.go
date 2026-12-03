@@ -21,6 +21,7 @@ import (
 	"io/ioutil"
 	"net/http"
 	"os"
+	"regexp"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/resource"
@@ -807,7 +808,7 @@ func TestAccCloudApiKey(t *testing.T) {
 // TestAccCloudApiKeyOrgMaxExpiration covers an organization with a maximum API key expiration: the config
 // omits expires_at, so none is sent, and the server applies the organization's maximum and returns it. The
 // returned date must land in state without a diff - the framework's post-apply plan check would otherwise
-// fail on a replacement (expires_at is ForceNew) - and the update step must stay in place (one create).
+// fail - and the update step must stay in place (one create).
 func TestAccCloudApiKeyOrgMaxExpiration(t *testing.T) {
 	testAccCloudApiKey(t, "")
 }
@@ -986,6 +987,12 @@ func testAccCloudApiKey(t *testing.T, expiresAt string) {
 					resource.TestCheckResourceAttr(fullCloudApiKeyResourceLabel, "secret", "p07o8EyjQvink5NmErBffigyynQXrTsYGKBzIgr3M10Mg+JOgnObYjlqCC1Q1id1"),
 				),
 			},
+			{
+				// expires_at can't be changed after creation: the change must be rejected at plan time, with no
+				// API call and no replacement (the stub counts below stay at one create and one update).
+				Config:      testAccCheckCloudApiKeyConfig(mockServerUrl, cloudApiKeyResourceLabel, cloudApiKeyUpdatedDisplayName, cloudApiKeyUpdatedDescription, testShouldDisableAfter, ownerId, ownerApiVersion, ownerKind, "2027-02-28"),
+				ExpectError: regexp.MustCompile(`"expires_at" cannot be changed after the API Key is created`),
+			},
 		},
 	})
 
@@ -1158,13 +1165,16 @@ func testAccCheckApiKeyExists(n string) resource.TestCheckFunc {
 }
 
 // TestApiKeyExpiresAtSchema pins expires_at's schema: Optional and Computed so a server-applied
-// expiration (an organization's maximum) is accepted into state when the config omits it, and ForceNew
-// because an API key's expiration can't be changed after creation. The validator only accepts a
-// YYYY-MM-DD date.
+// expiration (an organization's maximum) is accepted into state when the config omits it, and not ForceNew:
+// a change is rejected at plan time by the resource's CustomizeDiff rather than silently replacing the key.
+// The validator only accepts a YYYY-MM-DD date.
 func TestApiKeyExpiresAtSchema(t *testing.T) {
 	s := apiKeyResource().Schema[paramExpiresAt]
-	if !s.Optional || !s.Computed || !s.ForceNew {
-		t.Fatalf("expires_at must be Optional, Computed and ForceNew, got Optional=%t Computed=%t ForceNew=%t", s.Optional, s.Computed, s.ForceNew)
+	if !s.Optional || !s.Computed || s.ForceNew {
+		t.Fatalf("expires_at must be Optional, Computed and not ForceNew, got Optional=%t Computed=%t ForceNew=%t", s.Optional, s.Computed, s.ForceNew)
+	}
+	if apiKeyResource().CustomizeDiff == nil {
+		t.Fatal("confluent_api_key must set a CustomizeDiff that rejects expires_at changes")
 	}
 
 	for _, tc := range []struct {
