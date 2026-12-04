@@ -34,11 +34,11 @@ The following arguments are supported:
 - `display_name` - (Required String) A human readable name for the particular integration
 - `description` - (Optional String) A human readable description for the particular integration
 - `slack_target` - (Optional Configuration Block) Supports the following:
-    - `webhook_url` - (Required String) Slack Webhook URL for the particular Slack channel
+    - `webhook_url` - (Required String, Sensitive) Slack Webhook URL for the particular Slack channel
 - `webhook_target` - (Optional Configuration Block) Supports the following:
-    - `url` - (Required String) URL endpoint for the webhook
+    - `url` - (Required String, Sensitive) URL endpoint for the webhook
 - `ms_teams_target` - (Optional Configuration Block) Supports the following:
-    - `webhook_url` - (Required String) MS Teams Webhook URL for the particular team channel
+    - `webhook_url` - (Required String, Sensitive) MS Teams Webhook URL for the particular team channel
 
 ## Attributes Reference
 
@@ -66,5 +66,7 @@ $ export CONFLUENT_CLOUD_API_KEY="<cloud_api_key>"
 $ export CONFLUENT_CLOUD_API_SECRET="<cloud_api_secret>"
 $ terraform import confluent_notifications_integration.example int-abc123
 ```
+
+-> **Note:** The API never returns `slack_target.webhook_url`, `webhook_target.url` or `ms_teams_target.webhook_url`, so the imported state has no URL and the first plan after importing shows an in-place update that sends the configured URL.
 
 !> **Warning:** Do not forget to delete terminal command history afterwards for security purposes.
