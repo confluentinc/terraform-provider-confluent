@@ -146,53 +146,24 @@ var apiGroups = map[string]bool{
 var (
 	apiVersionSegment = regexp.MustCompile(`^v[0-9]+((alpha|beta)[0-9]+)?$`)
 	collectionSegment = regexp.MustCompile(`^[a-z]+(-[a-z]+)*$`)
-	// nestedSegment is a nested collection, optionally followed by a custom method such as ":alter" or
-	// ":promote". The method is a fixed verb of the API, never a value from the request.
-	nestedSegment = regexp.MustCompile(`^[a-z]+(-[a-z]+)*(:[a-z]+)?$`)
 )
 
-// nestedCollections lists the top-level collections whose paths alternate strictly between a collection
-// and the identifier of one of its members, as in /kafka/v3/clusters/{cluster}/topics/{topic}/configs.
-// Only for these does retryEndpoint report the nested collections, because it skips the identifier
-// segments by position. Paths with a different shape, such as /catalog/v1/entity/type/{type}, are
-// reported down to their top-level collection only.
-var nestedCollections = map[string]bool{
-	"connect/v1/environments":   true,
-	"iam/v2/identity-providers": true,
-	"kafka/v3/clusters":         true,
-}
-
 // retryEndpoint names req's endpoint without any value from its URL: the method, then the API group,
-// version and collection path, as in "GET connect/v1/environments". For the collections in
-// nestedCollections the nested collections follow, with every identifier between them replaced by the
-// literal "{id}", as in "POST kafka/v3/clusters/{id}/topics". A custom method on a nested collection is
-// kept and ends the path, as in "POST kafka/v3/clusters/{id}/broker-configs:alter". IDs and names never
-// appear, and the query string is dropped. A path outside the known API groups (see apiGroups) is reported as "other" rather
-// than risk reporting a name.
+// version and top-level collection, as in "GET connect/v1/environments". IDs and names only appear after
+// the collection, and the query string is dropped. A path outside the known API groups (see apiGroups) is
+// reported as "other" rather than risk reporting a name.
 func retryEndpoint(req *http.Request) string {
 	method := strings.ToUpper(req.Method)
 	if req.URL == nil {
 		return method + " other"
 	}
-	// Split the escaped path: URL.Path has decoded "%2F", so a slash inside an identifier, such as a
-	// connector name, would shift the segment positions and put part of that identifier in a
-	// collection's place.
-	segs := strings.Split(strings.Trim(req.URL.EscapedPath(), "/"), "/")
+	segs := strings.Split(strings.Trim(req.URL.Path, "/"), "/")
 	if len(segs) < 2 || !apiGroups[segs[0]] || !apiVersionSegment.MatchString(segs[1]) {
 		return method + " other"
 	}
 	endpoint := segs[0] + "/" + segs[1]
 	if len(segs) > 2 && collectionSegment.MatchString(segs[2]) {
 		endpoint += "/" + segs[2]
-		if nestedCollections[endpoint] {
-			// segs[3] is the identifier of a member of segs[2], so the next collection is segs[4].
-			for i := 4; i < len(segs) && nestedSegment.MatchString(segs[i]); i += 2 {
-				endpoint += "/{id}/" + segs[i]
-				if strings.Contains(segs[i], ":") {
-					break
-				}
-			}
-		}
 	}
 	return method + " " + endpoint
 }
