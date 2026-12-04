@@ -20,6 +20,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -210,22 +211,11 @@ func TestRetryTelemetryTransportErrorExhausted(t *testing.T) {
 
 func TestRetryEndpoint(t *testing.T) {
 	tests := map[string]string{
-		"/kafka/v3/clusters/lkc-1/topics/orders/configs":                                     "kafka/v3/clusters/{id}/topics/{id}/configs",
-		"/kafka/v3/clusters/lkc-1/topics":                                                    "kafka/v3/clusters/{id}/topics",
-		"/kafka/v3/clusters/lkc-1/topics/orders":                                             "kafka/v3/clusters/{id}/topics",
-		"/kafka/v3/clusters/lkc-1/acls?principal=User:sa-1":                                  "kafka/v3/clusters/{id}/acls",
-		"/kafka/v3/clusters/lkc-1/links/my-link/mirrors/orders":                              "kafka/v3/clusters/{id}/links/{id}/mirrors",
-		"/kafka/v3/clusters/lkc-1/topics/orders/configs:alter":                               "kafka/v3/clusters/{id}/topics",
-		"/kafka/v3/clusters/lkc-1/topics/orders/Configs":                                     "kafka/v3/clusters/{id}/topics",
-		"/connect/v1/environments/env-1/clusters/lkc-1/connectors/team%2Forders-sink/status": "connect/v1/environments/{id}/clusters/{id}/connectors/{id}/status",
-		"/connect/v1/environments/env-1/clusters/lkc-1/connectors/team%2Forders":             "connect/v1/environments/{id}/clusters/{id}/connectors",
-		"/iam/v2/identity-providers/op-1/identity-pools":                                     "iam/v2/identity-providers/{id}/identity-pools",
-		"/connect/v1/environments/env-1/clusters/lkc-1/connectors/orders-sink/status":        "connect/v1/environments/{id}/clusters/{id}/connectors/{id}/status",
-		"/iam/v2/api-keys/ABCDEF123":                                                         "iam/v2/api-keys",
-		"/iam/v2/service-accounts?page_size=100":                                             "iam/v2/service-accounts",
-		"/cmk/v2/clusters/":                                                                  "cmk/v2/clusters",
-		"/dek-registry/v1/keks/my-kek":                                                       "dek-registry/v1/keks",
-		"/sql/v1/organizations/1111aaaa-11aa/environments":                                   "sql/v1/organizations",
+		"/iam/v2/api-keys/ABCDEF123":                       "iam/v2/api-keys",
+		"/iam/v2/service-accounts?page_size=100":           "iam/v2/service-accounts",
+		"/cmk/v2/clusters/":                                "cmk/v2/clusters",
+		"/dek-registry/v1/keks/my-kek":                     "dek-registry/v1/keks",
+		"/sql/v1/organizations/1111aaaa-11aa/environments": "sql/v1/organizations",
 		"/fcpm/v2":                      "fcpm/v2",
 		"/sql/v1beta1/organizations":    "sql/v1beta1/organizations",
 		"/catalog/v1/entity/type/kafka": "catalog/v1/entity",
@@ -250,6 +240,156 @@ func TestRetryEndpoint(t *testing.T) {
 		if got := retryEndpoint(req); got != "GET "+want {
 			t.Errorf("retryEndpoint(%q) = %q, want %q", path, got, "GET "+want)
 		}
+	}
+}
+
+// retryEndpointCase is one request the provider makes and the endpoint its retry telemetry must report.
+type retryEndpointCase struct {
+	name   string
+	method string
+	path   string
+	want   string
+}
+
+// The identifiers used in the paths below. None of them may ever appear in a reported endpoint.
+const (
+	testClusterID     = "lkc-abc123"
+	testTopicName     = "orders"
+	testLinkName      = "orders-link"
+	testEnvironmentID = "env-xyz789"
+	testConnectorName = "orders-sink"
+	testProviderID    = "op-abc123"
+	testPoolID        = "pool-abc123"
+)
+
+// kafkaRestRetryEndpointCases are the Kafka REST v3 calls the provider makes, with each method and path
+// as the Kafka REST SDK sends it.
+var kafkaRestRetryEndpointCases = []retryEndpointCase{
+	// confluent_kafka_topic, and confluent_api_key waiting for a new Kafka API key to sync.
+	{"topics/create", http.MethodPost, "/kafka/v3/clusters/lkc-abc123/topics", "POST kafka/v3/clusters/{id}/topics"},
+	{"topics/list (api key sync)", http.MethodGet, "/kafka/v3/clusters/lkc-abc123/topics", "GET kafka/v3/clusters/{id}/topics"},
+	{"topics/read", http.MethodGet, "/kafka/v3/clusters/lkc-abc123/topics/orders", "GET kafka/v3/clusters/{id}/topics"},
+	{"topics/update partition count", http.MethodPatch, "/kafka/v3/clusters/lkc-abc123/topics/orders", "PATCH kafka/v3/clusters/{id}/topics"},
+	{"topics/delete", http.MethodDelete, "/kafka/v3/clusters/lkc-abc123/topics/orders", "DELETE kafka/v3/clusters/{id}/topics"},
+	{"topics/list configs", http.MethodGet, "/kafka/v3/clusters/lkc-abc123/topics/orders/configs", "GET kafka/v3/clusters/{id}/topics/{id}/configs"},
+	{"topics/alter configs", http.MethodPost, "/kafka/v3/clusters/lkc-abc123/topics/orders/configs:alter", "POST kafka/v3/clusters/{id}/topics/{id}/configs:alter"},
+	{"topics/name with dots", http.MethodGet, "/kafka/v3/clusters/lkc-abc123/topics/orders.v1_eu/configs", "GET kafka/v3/clusters/{id}/topics/{id}/configs"},
+
+	// confluent_kafka_acl: the ACL filter travels in the query string, which is never reported.
+	{"acls/create", http.MethodPost, "/kafka/v3/clusters/lkc-abc123/acls", "POST kafka/v3/clusters/{id}/acls"},
+	{"acls/read", http.MethodGet, "/kafka/v3/clusters/lkc-abc123/acls?resource_type=TOPIC&resource_name=orders&pattern_type=LITERAL&principal=User:sa-abc123&host=*&operation=READ&permission=ALLOW", "GET kafka/v3/clusters/{id}/acls"},
+	{"acls/delete", http.MethodDelete, "/kafka/v3/clusters/lkc-abc123/acls?resource_type=TOPIC&resource_name=orders&principal=User:sa-abc123", "DELETE kafka/v3/clusters/{id}/acls"},
+
+	// confluent_cluster_link.
+	{"links/create", http.MethodPost, "/kafka/v3/clusters/lkc-abc123/links?link_name=orders-link&validate_only=false", "POST kafka/v3/clusters/{id}/links"},
+	{"links/read", http.MethodGet, "/kafka/v3/clusters/lkc-abc123/links/orders-link", "GET kafka/v3/clusters/{id}/links"},
+	{"links/delete", http.MethodDelete, "/kafka/v3/clusters/lkc-abc123/links/orders-link", "DELETE kafka/v3/clusters/{id}/links"},
+	{"links/list configs", http.MethodGet, "/kafka/v3/clusters/lkc-abc123/links/orders-link/configs", "GET kafka/v3/clusters/{id}/links/{id}/configs"},
+	{"links/alter configs", http.MethodPut, "/kafka/v3/clusters/lkc-abc123/links/orders-link/configs:alter", "PUT kafka/v3/clusters/{id}/links/{id}/configs:alter"},
+
+	// confluent_kafka_mirror_topic.
+	{"mirrors/create", http.MethodPost, "/kafka/v3/clusters/lkc-abc123/links/orders-link/mirrors", "POST kafka/v3/clusters/{id}/links/{id}/mirrors"},
+	{"mirrors/read", http.MethodGet, "/kafka/v3/clusters/lkc-abc123/links/orders-link/mirrors/orders", "GET kafka/v3/clusters/{id}/links/{id}/mirrors"},
+	{"mirrors/promote", http.MethodPost, "/kafka/v3/clusters/lkc-abc123/links/orders-link/mirrors:promote", "POST kafka/v3/clusters/{id}/links/{id}/mirrors:promote"},
+	{"mirrors/failover", http.MethodPost, "/kafka/v3/clusters/lkc-abc123/links/orders-link/mirrors:failover", "POST kafka/v3/clusters/{id}/links/{id}/mirrors:failover"},
+	{"mirrors/pause", http.MethodPost, "/kafka/v3/clusters/lkc-abc123/links/orders-link/mirrors:pause", "POST kafka/v3/clusters/{id}/links/{id}/mirrors:pause"},
+	{"mirrors/resume", http.MethodPost, "/kafka/v3/clusters/lkc-abc123/links/orders-link/mirrors:resume", "POST kafka/v3/clusters/{id}/links/{id}/mirrors:resume"},
+
+	// confluent_kafka_cluster_config.
+	{"broker-configs/list", http.MethodGet, "/kafka/v3/clusters/lkc-abc123/broker-configs", "GET kafka/v3/clusters/{id}/broker-configs"},
+	{"broker-configs/alter", http.MethodPost, "/kafka/v3/clusters/lkc-abc123/broker-configs:alter", "POST kafka/v3/clusters/{id}/broker-configs:alter"},
+
+	// Shapes that end the path early instead of guessing.
+	{"cluster itself", http.MethodGet, "/kafka/v3/clusters/lkc-abc123", "GET kafka/v3/clusters"},
+	{"uppercase segment ends the path", http.MethodGet, "/kafka/v3/clusters/lkc-abc123/topics/orders/Configs", "GET kafka/v3/clusters/{id}/topics"},
+	{"custom method with a digit ends the path", http.MethodPost, "/kafka/v3/clusters/lkc-abc123/topics/orders/configs:alter2", "POST kafka/v3/clusters/{id}/topics"},
+	{"nothing after a custom method", http.MethodPost, "/kafka/v3/clusters/lkc-abc123/broker-configs:alter/orders/configs", "POST kafka/v3/clusters/{id}/broker-configs:alter"},
+}
+
+// connectRetryEndpointCases are confluent_connector calls.
+var connectRetryEndpointCases = []retryEndpointCase{
+	{"connectors/create", http.MethodPost, "/connect/v1/environments/env-xyz789/clusters/lkc-abc123/connectors", "POST connect/v1/environments/{id}/clusters/{id}/connectors"},
+	{"connectors/read", http.MethodGet, "/connect/v1/environments/env-xyz789/clusters/lkc-abc123/connectors/orders-sink", "GET connect/v1/environments/{id}/clusters/{id}/connectors"},
+	{"connectors/status", http.MethodGet, "/connect/v1/environments/env-xyz789/clusters/lkc-abc123/connectors/orders-sink/status", "GET connect/v1/environments/{id}/clusters/{id}/connectors/{id}/status"},
+	{"connectors/update config", http.MethodPut, "/connect/v1/environments/env-xyz789/clusters/lkc-abc123/connectors/orders-sink/config", "PUT connect/v1/environments/{id}/clusters/{id}/connectors/{id}/config"},
+	{"connectors/pause", http.MethodPut, "/connect/v1/environments/env-xyz789/clusters/lkc-abc123/connectors/orders-sink/pause", "PUT connect/v1/environments/{id}/clusters/{id}/connectors/{id}/pause"},
+	{"connectors/delete", http.MethodDelete, "/connect/v1/environments/env-xyz789/clusters/lkc-abc123/connectors/orders-sink", "DELETE connect/v1/environments/{id}/clusters/{id}/connectors"},
+	{"connectors/expand query", http.MethodGet, "/connect/v1/environments/env-xyz789/clusters/lkc-abc123/connectors?expand=info,status,id", "GET connect/v1/environments/{id}/clusters/{id}/connectors"},
+	// An encoded slash in a connector name stays inside the skipped identifier.
+	{"connectors/encoded slash in name", http.MethodGet, "/connect/v1/environments/env-xyz789/clusters/lkc-abc123/connectors/team%2Forders-sink/status", "GET connect/v1/environments/{id}/clusters/{id}/connectors/{id}/status"},
+	{"connectors/encoded slash at the end", http.MethodGet, "/connect/v1/environments/env-xyz789/clusters/lkc-abc123/connectors/team%2Forders-sink", "GET connect/v1/environments/{id}/clusters/{id}/connectors"},
+}
+
+// identityPoolRetryEndpointCases are confluent_identity_pool calls.
+var identityPoolRetryEndpointCases = []retryEndpointCase{
+	{"identity-pools/create", http.MethodPost, "/iam/v2/identity-providers/op-abc123/identity-pools", "POST iam/v2/identity-providers/{id}/identity-pools"},
+	{"identity-pools/read", http.MethodGet, "/iam/v2/identity-providers/op-abc123/identity-pools/pool-abc123", "GET iam/v2/identity-providers/{id}/identity-pools"},
+	{"identity-pools/update", http.MethodPatch, "/iam/v2/identity-providers/op-abc123/identity-pools/pool-abc123", "PATCH iam/v2/identity-providers/{id}/identity-pools"},
+	{"identity-pools/delete", http.MethodDelete, "/iam/v2/identity-providers/op-abc123/identity-pools/pool-abc123", "DELETE iam/v2/identity-providers/{id}/identity-pools"},
+	{"identity-providers/read", http.MethodGet, "/iam/v2/identity-providers/op-abc123", "GET iam/v2/identity-providers"},
+}
+
+func runRetryEndpointCases(t *testing.T, cases []retryEndpointCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, "https://api.confluent.cloud"+tc.path, nil)
+			if got := retryEndpoint(req); got != tc.want {
+				t.Errorf("retryEndpoint(%s %s)\n got: %q\nwant: %q", tc.method, tc.path, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRetryEndpointKafkaRest(t *testing.T) {
+	runRetryEndpointCases(t, kafkaRestRetryEndpointCases)
+}
+
+func TestRetryEndpointConnect(t *testing.T) {
+	runRetryEndpointCases(t, connectRetryEndpointCases)
+}
+
+func TestRetryEndpointIdentityPools(t *testing.T) {
+	runRetryEndpointCases(t, identityPoolRetryEndpointCases)
+}
+
+// TestRetryEndpointNeverReportsIdentifiers checks every nested case for leaks: the reported endpoint
+// holds no identifier, no query string, and only collections, "{id}" and custom methods.
+func TestRetryEndpointNeverReportsIdentifiers(t *testing.T) {
+	identifiers := []string{
+		testClusterID, testTopicName, testLinkName, testEnvironmentID, testConnectorName, testProviderID,
+		testPoolID, "sa-abc123", "team", "%2F",
+	}
+	var cases []retryEndpointCase
+	cases = append(cases, kafkaRestRetryEndpointCases...)
+	cases = append(cases, connectRetryEndpointCases...)
+	cases = append(cases, identityPoolRetryEndpointCases...)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := retryEndpoint(httptest.NewRequest(tc.method, "https://api.confluent.cloud"+tc.path, nil))
+			method, endpoint, ok := strings.Cut(got, " ")
+			if !ok || method != tc.method {
+				t.Fatalf("retryEndpoint(%s %s) = %q, want it to start with %q", tc.method, tc.path, got, tc.method+" ")
+			}
+			for _, id := range identifiers {
+				if strings.Contains(endpoint, id) {
+					t.Errorf("retryEndpoint(%s %s) = %q leaks %q", tc.method, tc.path, got, id)
+				}
+			}
+			if strings.ContainsAny(endpoint, "?&=.%") {
+				t.Errorf("retryEndpoint(%s %s) = %q holds a query string or an encoded value", tc.method, tc.path, got)
+			}
+			// After the API group and version, segments alternate collection, "{id}", collection, ...
+			segs := strings.Split(endpoint, "/")[2:]
+			for i, seg := range segs {
+				if i%2 == 1 && seg != "{id}" {
+					t.Errorf("retryEndpoint(%s %s) = %q: segment %d is %q, want \"{id}\"", tc.method, tc.path, got, i, seg)
+				}
+				if i%2 == 0 && !nestedSegment.MatchString(seg) {
+					t.Errorf("retryEndpoint(%s %s) = %q: segment %d is %q, want a collection name", tc.method, tc.path, got, i, seg)
+				}
+			}
+		})
 	}
 }
 

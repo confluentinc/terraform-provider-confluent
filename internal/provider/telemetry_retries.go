@@ -146,6 +146,9 @@ var apiGroups = map[string]bool{
 var (
 	apiVersionSegment = regexp.MustCompile(`^v[0-9]+((alpha|beta)[0-9]+)?$`)
 	collectionSegment = regexp.MustCompile(`^[a-z]+(-[a-z]+)*$`)
+	// nestedSegment is a nested collection, optionally followed by a custom method such as ":alter" or
+	// ":promote". The method is a fixed verb of the API, never a value from the request.
+	nestedSegment = regexp.MustCompile(`^[a-z]+(-[a-z]+)*(:[a-z]+)?$`)
 )
 
 // nestedCollections lists the top-level collections whose paths alternate strictly between a collection
@@ -162,8 +165,9 @@ var nestedCollections = map[string]bool{
 // retryEndpoint names req's endpoint without any value from its URL: the method, then the API group,
 // version and collection path, as in "GET connect/v1/environments". For the collections in
 // nestedCollections the nested collections follow, with every identifier between them replaced by the
-// literal "{id}", as in "POST kafka/v3/clusters/{id}/topics". IDs and names never appear, and the query
-// string is dropped. A path outside the known API groups (see apiGroups) is reported as "other" rather
+// literal "{id}", as in "POST kafka/v3/clusters/{id}/topics". A custom method on a nested collection is
+// kept and ends the path, as in "POST kafka/v3/clusters/{id}/broker-configs:alter". IDs and names never
+// appear, and the query string is dropped. A path outside the known API groups (see apiGroups) is reported as "other" rather
 // than risk reporting a name.
 func retryEndpoint(req *http.Request) string {
 	method := strings.ToUpper(req.Method)
@@ -182,8 +186,11 @@ func retryEndpoint(req *http.Request) string {
 		endpoint += "/" + segs[2]
 		if nestedCollections[endpoint] {
 			// segs[3] is the identifier of a member of segs[2], so the next collection is segs[4].
-			for i := 4; i < len(segs) && collectionSegment.MatchString(segs[i]); i += 2 {
+			for i := 4; i < len(segs) && nestedSegment.MatchString(segs[i]); i += 2 {
 				endpoint += "/{id}/" + segs[i]
+				if strings.Contains(segs[i], ":") {
+					break
+				}
 			}
 		}
 	}
