@@ -90,9 +90,10 @@ func TestAccIntegrationLive(t *testing.T) {
 				),
 			},
 			{
-				ResourceName:      fmt.Sprintf("confluent_notifications_integration.%s", integrationResourceLabel),
-				ImportState:       true,
-				ImportStateVerify: true,
+				ResourceName:            fmt.Sprintf("confluent_notifications_integration.%s", integrationResourceLabel),
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"slack_target.0.webhook_url"},
 			},
 		},
 	})

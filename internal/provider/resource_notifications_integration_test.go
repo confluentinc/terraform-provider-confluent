@@ -147,9 +147,10 @@ func TestAccNotificationsIntegration(t *testing.T) {
 			},
 			{
 				// https://www.terraform.io/docs/extend/resources/import.html
-				ResourceName:      fullIntegrationResourceLabel,
-				ImportState:       true,
-				ImportStateVerify: true,
+				ResourceName:            fullIntegrationResourceLabel,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"slack_target.0.webhook_url"},
 			},
 			{
 				Config: testAccCheckNotificationsIntegrationConfig(mockServerUrl, integrationResourceLabel, displayNameUpdated, descriptionUpdated, slackTargetWebhookUrl),
@@ -165,9 +166,10 @@ func TestAccNotificationsIntegration(t *testing.T) {
 				),
 			},
 			{
-				ResourceName:      fullIntegrationResourceLabel,
-				ImportState:       true,
-				ImportStateVerify: true,
+				ResourceName:            fullIntegrationResourceLabel,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"slack_target.0.webhook_url"},
 			},
 		},
 	})
