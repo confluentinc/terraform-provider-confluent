@@ -92,31 +92,31 @@ func TestRetryTelemetryThroughRetryClient(t *testing.T) {
 			wantRequests: 3,
 			maxRetries:   4,
 			statuses:     []int{429, 429},
-			want:         telemetry.Usage{RetryCount: 2, RetryStatusCode: 429, RetryEndpoint: "GET connect/v1/environments"},
+			want:         telemetry.Usage{RetryCount: 2, RetryStatusCode: 429, RetryEndpoint: "GET connect/v1/environments/{id}/clusters/{id}/connectors"},
 		},
 		"server error recovered": {
 			wantRequests: 2,
 			maxRetries:   4,
 			statuses:     []int{503},
-			want:         telemetry.Usage{RetryCount: 1, RetryStatusCode: 503, RetryEndpoint: "GET connect/v1/environments"},
+			want:         telemetry.Usage{RetryCount: 1, RetryStatusCode: 503, RetryEndpoint: "GET connect/v1/environments/{id}/clusters/{id}/connectors"},
 		},
 		"rate limit exhausted": {
 			wantRequests: 3,
 			maxRetries:   2,
 			statuses:     []int{429, 429, 429},
-			want:         telemetry.Usage{RetryCount: 2, RetriesExhausted: true, RetryStatusCode: 429, RetryEndpoint: "GET connect/v1/environments"},
+			want:         telemetry.Usage{RetryCount: 2, RetriesExhausted: true, RetryStatusCode: 429, RetryEndpoint: "GET connect/v1/environments/{id}/clusters/{id}/connectors"},
 		},
 		"mixed statuses exhausted": {
 			wantRequests: 3,
 			maxRetries:   2,
 			statuses:     []int{503, 429, 429},
-			want:         telemetry.Usage{RetryCount: 2, RetriesExhausted: true, RetryStatusCode: 429, RetryEndpoint: "GET connect/v1/environments"},
+			want:         telemetry.Usage{RetryCount: 2, RetriesExhausted: true, RetryStatusCode: 429, RetryEndpoint: "GET connect/v1/environments/{id}/clusters/{id}/connectors"},
 		},
 		"zero retries configured": {
 			wantRequests: 1,
 			maxRetries:   0,
 			statuses:     []int{429},
-			want:         telemetry.Usage{RetriesExhausted: true, RetryStatusCode: 429, RetryEndpoint: "GET connect/v1/environments"},
+			want:         telemetry.Usage{RetriesExhausted: true, RetryStatusCode: 429, RetryEndpoint: "GET connect/v1/environments/{id}/clusters/{id}/connectors"},
 		},
 		"non-retryable status": {
 			wantRequests: 1,
@@ -210,13 +210,22 @@ func TestRetryTelemetryTransportErrorExhausted(t *testing.T) {
 
 func TestRetryEndpoint(t *testing.T) {
 	tests := map[string]string{
-		"/connect/v1/environments/env-1/clusters/lkc-1/connectors/orders-sink/status": "connect/v1/environments",
-		"/kafka/v3/clusters/lkc-1/topics/orders/configs":                              "kafka/v3/clusters",
-		"/iam/v2/api-keys/ABCDEF123":                                                  "iam/v2/api-keys",
-		"/iam/v2/service-accounts?page_size=100":                                      "iam/v2/service-accounts",
-		"/cmk/v2/clusters/":                                                           "cmk/v2/clusters",
-		"/dek-registry/v1/keks/my-kek":                                                "dek-registry/v1/keks",
-		"/sql/v1/organizations/1111aaaa-11aa/environments":                            "sql/v1/organizations",
+		"/kafka/v3/clusters/lkc-1/topics/orders/configs":                                     "kafka/v3/clusters/{id}/topics/{id}/configs",
+		"/kafka/v3/clusters/lkc-1/topics":                                                    "kafka/v3/clusters/{id}/topics",
+		"/kafka/v3/clusters/lkc-1/topics/orders":                                             "kafka/v3/clusters/{id}/topics",
+		"/kafka/v3/clusters/lkc-1/acls?principal=User:sa-1":                                  "kafka/v3/clusters/{id}/acls",
+		"/kafka/v3/clusters/lkc-1/links/my-link/mirrors/orders":                              "kafka/v3/clusters/{id}/links/{id}/mirrors",
+		"/kafka/v3/clusters/lkc-1/topics/orders/configs:alter":                               "kafka/v3/clusters/{id}/topics",
+		"/kafka/v3/clusters/lkc-1/topics/orders/Configs":                                     "kafka/v3/clusters/{id}/topics",
+		"/connect/v1/environments/env-1/clusters/lkc-1/connectors/team%2Forders-sink/status": "connect/v1/environments/{id}/clusters/{id}/connectors/{id}/status",
+		"/connect/v1/environments/env-1/clusters/lkc-1/connectors/team%2Forders":             "connect/v1/environments/{id}/clusters/{id}/connectors",
+		"/iam/v2/identity-providers/op-1/identity-pools":                                     "iam/v2/identity-providers/{id}/identity-pools",
+		"/connect/v1/environments/env-1/clusters/lkc-1/connectors/orders-sink/status":        "connect/v1/environments/{id}/clusters/{id}/connectors/{id}/status",
+		"/iam/v2/api-keys/ABCDEF123":                                                         "iam/v2/api-keys",
+		"/iam/v2/service-accounts?page_size=100":                                             "iam/v2/service-accounts",
+		"/cmk/v2/clusters/":                                                                  "cmk/v2/clusters",
+		"/dek-registry/v1/keks/my-kek":                                                       "dek-registry/v1/keks",
+		"/sql/v1/organizations/1111aaaa-11aa/environments":                                   "sql/v1/organizations",
 		"/fcpm/v2":                      "fcpm/v2",
 		"/sql/v1beta1/organizations":    "sql/v1beta1/organizations",
 		"/catalog/v1/entity/type/kafka": "catalog/v1/entity",
@@ -268,7 +277,7 @@ func TestWrapperReportsRetryTelemetry(t *testing.T) {
 		t.Fatalf("expected 1 event, got %d", rec.count())
 	}
 	u := rec.snapshot()[0]
-	if !u.Error || !u.RetriesExhausted || u.RetryCount != 2 || u.RetryStatusCode != 429 || u.RetryEndpoint != "GET connect/v1/environments" {
+	if !u.Error || !u.RetriesExhausted || u.RetryCount != 2 || u.RetryStatusCode != 429 || u.RetryEndpoint != "GET connect/v1/environments/{id}/clusters/{id}/connectors" {
 		t.Errorf("unexpected retry telemetry on the event: %+v", u)
 	}
 }
