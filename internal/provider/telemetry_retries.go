@@ -170,7 +170,10 @@ func retryEndpoint(req *http.Request) string {
 	if req.URL == nil {
 		return method + " other"
 	}
-	segs := strings.Split(strings.Trim(req.URL.Path, "/"), "/")
+	// Split the escaped path: URL.Path has decoded "%2F", so a slash inside an identifier, such as a
+	// connector name, would shift the segment positions and put part of that identifier in a
+	// collection's place.
+	segs := strings.Split(strings.Trim(req.URL.EscapedPath(), "/"), "/")
 	if len(segs) < 2 || !apiGroups[segs[0]] || !apiVersionSegment.MatchString(segs[1]) {
 		return method + " other"
 	}
