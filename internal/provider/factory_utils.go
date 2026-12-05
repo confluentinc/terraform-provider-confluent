@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/hashicorp/go-cleanhttp"
 	"github.com/hashicorp/go-retryablehttp"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 
@@ -190,6 +191,12 @@ func (f TableflowRestClientFactory) CreateTableflowRestClient(tableflowApiKey, t
 	}
 }
 
+// sharedTransport is the one connection pool that every retryable client sends through.
+// Data-plane clients (Kafka REST, Schema Registry, Data Catalog, Flink, Tableflow) are created per resource operation,
+// so a transport per client would open a new TCP+TLS connection for every operation and never reuse it.
+// Sharing it is safe: credentials are set per request through the request context, not on the transport.
+var sharedTransport = cleanhttp.DefaultPooledTransport()
+
 type RetryableClientFactoryOption = func(c *RetryableClientFactory)
 
 type RetryableClientFactory struct {
@@ -232,6 +239,7 @@ func (f RetryableClientFactory) CreateRetryableClient() *http.Client {
 	// defaultRetryWaitMax = 30 * time.Second
 
 	retryClient := retryablehttp.NewClient()
+	retryClient.HTTPClient = &http.Client{Transport: sharedTransport}
 	logger := retryClientLogger{f.ctx}
 
 	if f.maxRetries != nil {
