@@ -62,26 +62,11 @@ func apiKeyResource() *schema.Resource {
 				ValidateFunc: validation.StringIsNotEmpty,
 			},
 			paramExpiresAt: {
-				Type:     schema.TypeString,
-				Optional: true,
-				// Computed: when expires_at is omitted, the server may still set one (an organization's
-				// maximum API key expiration), so the returned value must be accepted into state instead
-				// of being planned away.
-				// Deliberately not ForceNew: expiration is immutable on the API, but silently replacing an
-				// API key would delete a credential that is still in use. Changes are rejected at plan
-				// time instead (see resourceApiKeyExpiresAtDiff).
-				Computed:    true,
-				Description: "The date on which this API key expires, as an ISO 8601 UTC date (for example, \"2026-12-31\"). The key remains valid through the end of this date. If not set, the API key never expires, unless the organization sets a maximum API key expiration, in which case the key expires at that maximum.",
-				ValidateFunc: func(i interface{}, k string) ([]string, []error) {
-					v, ok := i.(string)
-					if !ok {
-						return nil, []error{fmt.Errorf("expected type of %q to be string", k)}
-					}
-					if _, err := time.Parse("2006-01-02", v); err != nil {
-						return nil, []error{fmt.Errorf("%q must be a UTC date in YYYY-MM-DD format (for example, \"2026-12-31\"), got: %q", k, v)}
-					}
-					return nil, nil
-				},
+				Type:         schema.TypeString,
+				Optional:     true,
+				Computed:     true,
+				Description:  "The date on which this API key expires, as an ISO 8601 UTC date (for example, \"2026-12-31\"). The key remains valid through the end of this date. If not set, the API key never expires, unless the organization sets a maximum API key expiration, in which case the key expires at that maximum.",
+				ValidateFunc: validateApiKeyExpiresAt,
 			},
 			paramOwner: apiKeyOwnerSchema(),
 			// The API Key resource represents Cloud API Key if paramResource is not set
@@ -106,7 +91,22 @@ func apiKeyResource() *schema.Resource {
 	}
 }
 
+// validateApiKeyExpiresAt checks that expires_at is a UTC date in YYYY-MM-DD format. The API enforces the allowed
+// range (and any organization maximum) on create.
+func validateApiKeyExpiresAt(i interface{}, k string) ([]string, []error) {
+	v, ok := i.(string)
+	if !ok {
+		return nil, []error{fmt.Errorf("expected type of %q to be string", k)}
+	}
+	if _, err := time.Parse("2006-01-02", v); err != nil {
+		return nil, []error{fmt.Errorf("%q must be a UTC date in YYYY-MM-DD format (for example, \"2026-12-31\"), got: %q", k, v)}
+	}
+	return nil, nil
+}
+
 // resourceApiKeyExpiresAtDiff rejects a change to expires_at on an existing API key during `terraform plan`.
+// expires_at is Optional + Computed (an organization's maximum may be applied by the server when it is omitted)
+// and deliberately not ForceNew.
 // The API can't change an expiration after creation, and replacing the key instead would issue a new key ID
 // and secret and delete the old key while consumers may still be using it. To change the expiration, create a
 // new confluent_api_key resource, move consumers to it, then remove the old one.
