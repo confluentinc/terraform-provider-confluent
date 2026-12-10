@@ -145,7 +145,7 @@ func apiKeyCreate(ctx context.Context, d *schema.ResourceData, meta interface{})
 		// Wait until the API Key is synced and is ready to use
 		tflog.Debug(ctx, fmt.Sprintf("Waiting for API Key %q to sync", createdApiKey.GetId()), map[string]interface{}{apiKeyLoggingKey: createdApiKey.GetId()})
 		if err := waitForApiKeyToSync(ctx, c, createdApiKey, isResourceSpecificApiKey, environmentId, d.Timeout(schema.TimeoutCreate)); err != nil {
-			return diag.FromErr(createDescriptiveError(err, resp))
+			return diag.FromErr(createDescriptiveError(err))
 		}
 	}
 

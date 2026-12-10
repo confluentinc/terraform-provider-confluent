@@ -21,6 +21,7 @@ import (
 	"io/ioutil"
 	"net/http"
 	"os"
+	"regexp"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/resource"
@@ -252,6 +253,85 @@ func TestAccKafkaApiKey(t *testing.T) {
 	checkStubCount(t, wiremockClient, createKafkaApiKeyStub, "POST /iam/v2/api-keys", expectedCountOne)
 	checkStubCount(t, wiremockClient, patchKafkaApiKeyStub, "PATCH /iam/v2/api-keys/NUYYQXLNGKLJLTWT", expectedCountOne)
 	checkStubCount(t, wiremockClient, createCmkApiStub, "GET /cmk/v2/clusters/lkc-zmmq63", expectedCountOne)
+}
+
+func TestAccKafkaApiKeySyncErrorOmitsSecret(t *testing.T) {
+	ctx := context.Background()
+
+	wiremockContainer, err := setupWiremock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wiremockContainer.Terminate(ctx)
+
+	mockServerUrl := wiremockContainer.URI
+	wiremockClient := wiremock.NewClient(mockServerUrl)
+	// nolint:errcheck
+	defer wiremockClient.Reset()
+
+	// nolint:errcheck
+	defer wiremockClient.ResetAllScenarios()
+	createKafkaApiKeyResponse, _ := ioutil.ReadFile("../testdata/apikey/create_kafka_api_key.json")
+	createKafkaApiKeyStub := wiremock.Post(wiremock.URLPathEqualTo("/iam/v2/api-keys")).
+		InScenario(kafkaApiKeyScenarioName).
+		WhenScenarioStateIs(wiremock.ScenarioStateStarted).
+		WillReturn(
+			string(createKafkaApiKeyResponse),
+			contentTypeJSONHeader,
+			http.StatusCreated,
+		)
+	_ = wiremockClient.StubFor(createKafkaApiKeyStub)
+
+	createKafkaCmkApiResponse, _ := ioutil.ReadFile("../testdata/apikey/read_kafka.json")
+	var createKafkaCmkApiResponseMap map[string]interface{}
+	_ = json.Unmarshal(createKafkaCmkApiResponse, &createKafkaCmkApiResponseMap)
+	createKafkaCmkApiResponseMap["spec"].(map[string]interface{})["http_endpoint"] = mockServerUrl
+	createKafkaCmkApiResponseWithUpdatedHttpEndpoint, _ := json.Marshal(createKafkaCmkApiResponseMap)
+	createCmkApiStub := wiremock.Get(wiremock.URLPathEqualTo("/cmk/v2/clusters/lkc-zmmq63")).
+		InScenario(kafkaApiKeyScenarioName).
+		WithQueryParam("environment", wiremock.EqualTo("env-12345")).
+		WhenScenarioStateIs(wiremock.ScenarioStateStarted).
+		WillReturn(
+			string(createKafkaCmkApiResponseWithUpdatedHttpEndpoint),
+			contentTypeJSONHeader,
+			http.StatusOK,
+		)
+	_ = wiremockClient.StubFor(createCmkApiStub)
+
+	listTopicsKafkaRestApi404Stub := wiremock.Get(wiremock.URLPathEqualTo("/kafka/v3/clusters/lkc-zmmq63/topics")).
+		InScenario(kafkaApiKeyScenarioName).
+		WhenScenarioStateIs(wiremock.ScenarioStateStarted).
+		WillReturn(
+			`{"error_code":404,"message":"HTTP 404 Not Found"}`,
+			contentTypeJSONHeader,
+			http.StatusNotFound,
+		)
+	_ = wiremockClient.StubFor(listTopicsKafkaRestApi404Stub)
+
+	kafkaApiKeyDisplayName := "CI Kafka API Key"
+	kafkaApiKeyDescription := "temp description"
+	kafkaApiKeyResourceLabel := "test_cluster_api_key_resource_label"
+	ownerId := "sa-12mgdv"
+	ownerApiVersion := "iam/v2"
+	ownerKind := "ServiceAccount"
+	resourceId := "lkc-zmmq63"
+	resourceApiVersion := "cmk/v2"
+	resourceKind := "Cluster"
+	environmentId := "env-12345"
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:          func() { testAccPreCheck(t) },
+		ProviderFactories: testAccProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:      testAccCheckKafkaApiKeyConfig(mockServerUrl, kafkaApiKeyResourceLabel, kafkaApiKeyDisplayName, kafkaApiKeyDescription, testShouldDisableBefore, ownerId, ownerApiVersion, ownerKind, resourceId, resourceApiVersion, resourceKind, environmentId),
+				ExpectError: regexp.MustCompile(`to sync: error listing Kafka Topics using Kafka API Key "[^"]+": 404 Not Found\s+with confluent_api_key`),
+			},
+		},
+	})
+
+	checkStubCount(t, wiremockClient, createKafkaApiKeyStub, "POST /iam/v2/api-keys", expectedCountOne)
+	checkStubCount(t, wiremockClient, listTopicsKafkaRestApi404Stub, "GET /kafka/v3/clusters/lkc-zmmq63/topics", expectedCountOne)
 }
 
 func TestAccFlinkApiKey(t *testing.T) {
