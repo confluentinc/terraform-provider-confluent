@@ -104,17 +104,38 @@ func validateApiKeyExpiresAt(i interface{}, k string) ([]string, []error) {
 	return nil, nil
 }
 
-// resourceApiKeyExpiresAtDiff rejects a change to expires_at on an existing API key during `terraform plan`.
+// apiKeyNow is the clock used to decide whether an API key in state has expired. Tests override it.
+var apiKeyNow = time.Now
+
+// resourceApiKeyExpiresAtDiff handles a change to expires_at on an existing API key during `terraform plan`.
 // expires_at is Optional + Computed (an organization's maximum may be applied by the server when it is omitted)
-// and deliberately not ForceNew.
-// The API can't change an expiration after creation, and replacing the key instead would issue a new key ID
-// and secret and delete the old key while consumers may still be using it. To change the expiration, create a
-// new confluent_api_key resource, move consumers to it, then remove the old one.
+// and not ForceNew in the schema, because the API can't change an expiration after creation.
+//   - If the key in state has not expired, the change is rejected. Replacing it would issue a new key ID and
+//     secret and delete the old key while consumers may still be using it. To change the expiration, create a
+//     new confluent_api_key resource, move consumers to it, then remove the old one.
+//   - If the key in state has already expired, it can no longer authenticate, so the change forces a
+//     replacement: the old key is deleted and a new one is created with the new expires_at. This lets a key
+//     that expired but hasn't been cleaned up yet be rotated by editing the date.
 func resourceApiKeyExpiresAtDiff(_ context.Context, diff *schema.ResourceDiff, _ interface{}) error {
-	if diff.Id() != "" && diff.HasChange(paramExpiresAt) {
-		return fmt.Errorf("error updating API Key %q: %q cannot be changed after the API Key is created; create a new API Key instead", diff.Id(), paramExpiresAt)
+	if diff.Id() == "" || !diff.HasChange(paramExpiresAt) {
+		return nil
 	}
-	return nil
+	oldExpiresAt, _ := diff.GetChange(paramExpiresAt)
+	if apiKeyExpired(oldExpiresAt.(string), apiKeyNow()) {
+		return diff.ForceNew(paramExpiresAt)
+	}
+	return fmt.Errorf("error updating API Key %q: %q cannot be changed after the API Key is created; create a new API Key instead", diff.Id(), paramExpiresAt)
+}
+
+// apiKeyExpired reports whether an API key with expiration date expiresAt (YYYY-MM-DD) has expired at now.
+// A key is valid through the end of its expiration date in UTC, so it has expired once now reaches the start
+// of the next UTC day. An empty or unparsable date (a key without an expiration) never counts as expired.
+func apiKeyExpired(expiresAt string, now time.Time) bool {
+	date, err := time.Parse("2006-01-02", expiresAt)
+	if err != nil {
+		return false
+	}
+	return !now.UTC().Before(date.AddDate(0, 0, 1))
 }
 
 func apiKeyCreate(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {

@@ -23,6 +23,7 @@ import (
 	"os"
 	"regexp"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/resource"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
@@ -802,7 +803,7 @@ func TestAccGlobalApiKey(t *testing.T) {
 }
 
 func TestAccCloudApiKey(t *testing.T) {
-	testAccCloudApiKey(t, "2026-12-31")
+	testAccCloudApiKey(t, "2099-12-31")
 }
 
 // TestAccCloudApiKeyOrgMaxExpiration covers an organization with a maximum API key expiration: the config
@@ -814,7 +815,7 @@ func TestAccCloudApiKeyOrgMaxExpiration(t *testing.T) {
 }
 
 // testAccCloudApiKey runs the Cloud API key lifecycle. expiresAt is the configured expires_at, or "" to
-// omit it; the mock server returns expires_at "2026-12-31" either way.
+// omit it; the mock server returns expires_at "2099-12-31" either way (far in the future, so the key never counts as expired).
 func testAccCloudApiKey(t *testing.T, expiresAt string) {
 	ctx := context.Background()
 
@@ -954,7 +955,7 @@ func testAccCloudApiKey(t *testing.T, expiresAt string) {
 					resource.TestCheckResourceAttr(fullCloudApiKeyResourceLabel, "id", "HRVR6K4VMXYD2LDZ"),
 					resource.TestCheckResourceAttr(fullCloudApiKeyResourceLabel, "display_name", cloudApiKeyDisplayName),
 					resource.TestCheckResourceAttr(fullCloudApiKeyResourceLabel, "description", cloudApiKeyDescription),
-					resource.TestCheckResourceAttr(fullCloudApiKeyResourceLabel, "expires_at", "2026-12-31"),
+					resource.TestCheckResourceAttr(fullCloudApiKeyResourceLabel, "expires_at", "2099-12-31"),
 					resource.TestCheckResourceAttr(fullCloudApiKeyResourceLabel, "disable_wait_for_ready", "false"),
 					resource.TestCheckResourceAttr(fullCloudApiKeyResourceLabel, "owner.#", "1"),
 					resource.TestCheckResourceAttr(fullCloudApiKeyResourceLabel, "owner.0.%", "3"),
@@ -977,7 +978,7 @@ func testAccCloudApiKey(t *testing.T, expiresAt string) {
 					resource.TestCheckResourceAttr(fullCloudApiKeyResourceLabel, "id", "HRVR6K4VMXYD2LDZ"),
 					resource.TestCheckResourceAttr(fullCloudApiKeyResourceLabel, "display_name", cloudApiKeyUpdatedDisplayName),
 					resource.TestCheckResourceAttr(fullCloudApiKeyResourceLabel, "description", cloudApiKeyUpdatedDescription),
-					resource.TestCheckResourceAttr(fullCloudApiKeyResourceLabel, "expires_at", "2026-12-31"),
+					resource.TestCheckResourceAttr(fullCloudApiKeyResourceLabel, "expires_at", "2099-12-31"),
 					resource.TestCheckResourceAttr(fullCloudApiKeyResourceLabel, "disable_wait_for_ready", "true"),
 					resource.TestCheckResourceAttr(fullCloudApiKeyResourceLabel, "owner.#", "1"),
 					resource.TestCheckResourceAttr(fullCloudApiKeyResourceLabel, "owner.0.%", "3"),
@@ -1166,7 +1167,7 @@ func testAccCheckApiKeyExists(n string) resource.TestCheckFunc {
 
 // TestApiKeyExpiresAtSchema pins expires_at's schema: Optional and Computed so a server-applied
 // expiration (an organization's maximum) is accepted into state when the config omits it, and not ForceNew:
-// a change is rejected at plan time by the resource's CustomizeDiff rather than silently replacing the key.
+// a change is handled at plan time by the resource's CustomizeDiff (rejected for a valid key, a replacement for an expired one).
 // The validator only accepts a YYYY-MM-DD date.
 func TestApiKeyExpiresAtSchema(t *testing.T) {
 	s := apiKeyResource().Schema[paramExpiresAt]
@@ -1174,7 +1175,7 @@ func TestApiKeyExpiresAtSchema(t *testing.T) {
 		t.Fatalf("expires_at must be Optional, Computed and not ForceNew, got Optional=%t Computed=%t ForceNew=%t", s.Optional, s.Computed, s.ForceNew)
 	}
 	if apiKeyResource().CustomizeDiff == nil {
-		t.Fatal("confluent_api_key must set a CustomizeDiff that rejects expires_at changes")
+		t.Fatal("confluent_api_key must set a CustomizeDiff that handles expires_at changes")
 	}
 
 	for _, tc := range []struct {
@@ -1191,5 +1192,108 @@ func TestApiKeyExpiresAtSchema(t *testing.T) {
 		if gotErr := len(errs) > 0; gotErr != tc.wantErr {
 			t.Errorf("ValidateFunc(%v): got errors %v, want error=%t", tc.value, errs, tc.wantErr)
 		}
+	}
+}
+
+// TestApiKeyExpired pins the expiry boundary: a key is valid through the end of its expiration date in UTC.
+func TestApiKeyExpired(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		expiresAt string
+		now       time.Time
+		want      bool
+	}{
+		{name: "earlier date", expiresAt: "2026-12-08", now: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC), want: true},
+		{name: "start of the next UTC day", expiresAt: "2026-12-09", now: time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC), want: true},
+		{name: "last instant of the expiration date", expiresAt: "2026-12-09", now: time.Date(2026, 12, 9, 23, 59, 59, 999999999, time.UTC), want: false},
+		{name: "same date", expiresAt: "2026-12-10", now: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC), want: false},
+		{name: "future date", expiresAt: "2099-12-31", now: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC), want: false},
+		// 2026-12-10 01:00 in UTC+8 is still 2026-12-09 in UTC, so a key expiring 2026-12-09 is still valid.
+		{name: "non-UTC clock", expiresAt: "2026-12-09", now: time.Date(2026, 12, 10, 1, 0, 0, 0, time.FixedZone("UTC+8", 8*3600)), want: false},
+		{name: "no expiration", expiresAt: "", now: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC), want: false},
+		{name: "unparsable", expiresAt: "not-a-date", now: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC), want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := apiKeyExpired(tc.expiresAt, tc.now); got != tc.want {
+				t.Errorf("apiKeyExpired(%q, %s) = %t, want %t", tc.expiresAt, tc.now, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestApiKeyExpiresAtDiff runs the resource's plan-time diff for an existing key: changing expires_at is
+// rejected while the key is valid and forces a replacement once it has expired.
+func TestApiKeyExpiresAtDiff(t *testing.T) {
+	defer func(orig func() time.Time) { apiKeyNow = orig }(apiKeyNow)
+	apiKeyNow = func() time.Time { return time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC) }
+
+	state := func(expiresAt string) *terraform.InstanceState {
+		return &terraform.InstanceState{
+			ID: "HRVR6K4VMXYD2LDZ",
+			Attributes: map[string]string{
+				"id":                     "HRVR6K4VMXYD2LDZ",
+				"display_name":           "my-key",
+				"expires_at":             expiresAt,
+				"disable_wait_for_ready": "false",
+				"secret":                 "secret",
+				"owner.#":                "1",
+				"owner.0.id":             "sa-12mgdv",
+				"owner.0.api_version":    "iam/v2",
+				"owner.0.kind":           "ServiceAccount",
+				"managed_resource.#":     "0",
+			},
+		}
+	}
+	config := func(expiresAt string) *terraform.ResourceConfig {
+		raw := map[string]interface{}{
+			"display_name": "my-key",
+			"owner": []interface{}{map[string]interface{}{
+				"id": "sa-12mgdv", "api_version": "iam/v2", "kind": "ServiceAccount",
+			}},
+		}
+		if expiresAt != "" {
+			raw["expires_at"] = expiresAt
+		}
+		return terraform.NewResourceConfigRaw(raw)
+	}
+
+	for _, tc := range []struct {
+		name         string
+		stateDate    string
+		configDate   string
+		wantErr      string
+		wantReplace  bool
+		wantNoChange bool
+	}{
+		{name: "valid key, date changed", stateDate: "2099-12-31", configDate: "2100-01-31", wantErr: `"expires_at" cannot be changed after the API Key is created`},
+		{name: "valid key on its last day, date changed", stateDate: "2026-12-10", configDate: "2027-01-31", wantErr: `"expires_at" cannot be changed after the API Key is created`},
+		{name: "expired key, date changed", stateDate: "2026-12-09", configDate: "2027-01-31", wantReplace: true},
+		{name: "expired key, date unchanged", stateDate: "2026-12-09", configDate: "2026-12-09", wantNoChange: true},
+		{name: "expired key, date removed from config", stateDate: "2026-12-09", configDate: "", wantNoChange: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			diff, err := apiKeyResource().Diff(context.Background(), state(tc.stateDate), config(tc.configDate), nil)
+			if tc.wantErr != "" {
+				if err == nil || !regexp.MustCompile(tc.wantErr).MatchString(err.Error()) {
+					t.Fatalf("got error %v, want one matching %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if tc.wantNoChange {
+				if diff != nil && len(diff.Attributes) > 0 {
+					t.Fatalf("expected no changes, got %v", diff.Attributes)
+				}
+				return
+			}
+			if diff == nil || !diff.RequiresNew() {
+				t.Fatalf("expected a replacement, got %v", diff)
+			}
+			if got := diff.Attributes["expires_at"]; got == nil || got.New != tc.configDate || !got.RequiresNew {
+				t.Fatalf("expected expires_at %q -> %q forcing replacement, got %+v", tc.stateDate, tc.configDate, got)
+			}
+		})
 	}
 }
