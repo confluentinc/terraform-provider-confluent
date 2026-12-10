@@ -20,7 +20,9 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"regexp"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/resource"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
@@ -260,6 +262,105 @@ func testAccCheckApiKeyUpdateLiveConfig(endpoint, serviceAccountResourceLabel, s
 		}
 	}
 	`, endpoint, apiKey, apiSecret, serviceAccountResourceLabel, serviceAccountDisplayName, apiKeyResourceLabel, apiKeyDisplayName, serviceAccountResourceLabel, serviceAccountResourceLabel, serviceAccountResourceLabel)
+}
+
+func TestAccApiKeyExpiresAtLive(t *testing.T) {
+	// Enable parallel execution for I/O bound operations
+	t.Parallel()
+
+	// Skip this test unless explicitly enabled
+	if os.Getenv("TF_ACC_PROD") == "" {
+		t.Skip("Skipping live test. Set TF_ACC_PROD=1 to run this test.")
+	}
+
+	// Read credentials and configuration from environment variables (populated by Vault)
+	apiKey := os.Getenv("CONFLUENT_CLOUD_API_KEY")
+	apiSecret := os.Getenv("CONFLUENT_CLOUD_API_SECRET")
+	endpoint := os.Getenv("CONFLUENT_CLOUD_ENDPOINT")
+	if endpoint == "" {
+		endpoint = "https://api.confluent.cloud" // Use default endpoint if not set
+	}
+
+	// Validate required environment variables are present
+	if apiKey == "" || apiSecret == "" {
+		t.Fatal("CONFLUENT_CLOUD_API_KEY and CONFLUENT_CLOUD_API_SECRET must be set for live tests")
+	}
+
+	// Dates are computed at run time so they never fall in the past or beyond the API's bounds. They are kept
+	// short so they stay within an organization's maximum API key expiration, if the test org sets one.
+	expiresAt := time.Now().UTC().AddDate(0, 0, 7).Format("2006-01-02")
+	changedExpiresAt := time.Now().UTC().AddDate(0, 0, 14).Format("2006-01-02")
+
+	// Generate unique names for test resources to avoid conflicts
+	randomSuffix := rand.Intn(100000)
+	serviceAccountDisplayName := fmt.Sprintf("tf-live-sa-expires-at-%d", randomSuffix)
+	apiKeyDisplayName := fmt.Sprintf("tf-live-api-key-expires-at-%d", randomSuffix)
+	serviceAccountResourceLabel := "test_live_service_account_expires_at"
+	apiKeyResourceLabel := "test_live_api_key_expires_at"
+	fullApiKeyResourceLabel := fmt.Sprintf("confluent_api_key.%s", apiKeyResourceLabel)
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:          func() { testAccPreCheck(t) },
+		ProviderFactories: testAccProviderFactories,
+		CheckDestroy:      testAccCheckApiKeyLiveDestroy,
+		Steps: []resource.TestStep{
+			{
+				// The expiration is sent on create and read back from the API.
+				Config: testAccCheckApiKeyExpiresAtLiveConfig(endpoint, serviceAccountResourceLabel, serviceAccountDisplayName, apiKeyResourceLabel, apiKeyDisplayName, "Test API key with expiration for live testing", expiresAt, apiKey, apiSecret),
+				Check: resource.ComposeTestCheckFunc(
+					testAccCheckApiKeyLiveExists(fullApiKeyResourceLabel),
+					resource.TestCheckResourceAttr(fullApiKeyResourceLabel, "expires_at", expiresAt),
+					resource.TestCheckResourceAttrSet(fullApiKeyResourceLabel, "secret"),
+				),
+			},
+			{
+				// The value the API returns matches the config, so there is no drift.
+				Config:   testAccCheckApiKeyExpiresAtLiveConfig(endpoint, serviceAccountResourceLabel, serviceAccountDisplayName, apiKeyResourceLabel, apiKeyDisplayName, "Test API key with expiration for live testing", expiresAt, apiKey, apiSecret),
+				PlanOnly: true,
+			},
+			{
+				// Other attributes still update in place and keep the expiration.
+				Config: testAccCheckApiKeyExpiresAtLiveConfig(endpoint, serviceAccountResourceLabel, serviceAccountDisplayName, apiKeyResourceLabel, apiKeyDisplayName, "Updated test API key with expiration for live testing", expiresAt, apiKey, apiSecret),
+				Check: resource.ComposeTestCheckFunc(
+					testAccCheckApiKeyLiveExists(fullApiKeyResourceLabel),
+					resource.TestCheckResourceAttr(fullApiKeyResourceLabel, "description", "Updated test API key with expiration for live testing"),
+					resource.TestCheckResourceAttr(fullApiKeyResourceLabel, "expires_at", expiresAt),
+				),
+			},
+			{
+				// The expiration can't be changed after creation: the plan fails instead of replacing the key.
+				Config:      testAccCheckApiKeyExpiresAtLiveConfig(endpoint, serviceAccountResourceLabel, serviceAccountDisplayName, apiKeyResourceLabel, apiKeyDisplayName, "Updated test API key with expiration for live testing", changedExpiresAt, apiKey, apiSecret),
+				ExpectError: regexp.MustCompile(`"expires_at" cannot be changed after the API Key is created`),
+			},
+		},
+	})
+}
+
+func testAccCheckApiKeyExpiresAtLiveConfig(endpoint, serviceAccountResourceLabel, serviceAccountDisplayName, apiKeyResourceLabel, apiKeyDisplayName, description, expiresAt, apiKey, apiSecret string) string {
+	return fmt.Sprintf(`
+	provider "confluent" {
+		endpoint         = "%s"
+		cloud_api_key    = "%s"
+		cloud_api_secret = "%s"
+	}
+
+	resource "confluent_service_account" "%s" {
+		display_name = "%s"
+		description  = "Test service account for API key expiration live testing"
+	}
+
+	resource "confluent_api_key" "%s" {
+		display_name = "%s"
+		description  = "%s"
+		expires_at   = "%s"
+
+		owner {
+			id          = confluent_service_account.%s.id
+			api_version = confluent_service_account.%s.api_version
+			kind        = confluent_service_account.%s.kind
+		}
+	}
+	`, endpoint, apiKey, apiSecret, serviceAccountResourceLabel, serviceAccountDisplayName, apiKeyResourceLabel, apiKeyDisplayName, description, expiresAt, serviceAccountResourceLabel, serviceAccountResourceLabel, serviceAccountResourceLabel)
 }
 
 func TestAccGlobalApiKeyLive(t *testing.T) {
