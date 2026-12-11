@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -501,5 +504,32 @@ func TestCustomErrorHandlerStatusCode600(t *testing.T) {
 	}
 	if gotResp.StatusCode != 600 {
 		t.Errorf("expected status 600, got %d", gotResp.StatusCode)
+	}
+}
+
+// Clients made by separate factories, as data-plane resources do on every operation, must reuse connections.
+func TestRetryableClientsShareConnections(t *testing.T) {
+	var newConns atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			newConns.Add(1)
+		}
+	}
+	server.Start()
+	defer server.Close()
+
+	for i := 0; i < 5; i++ {
+		client := NewRetryableClientFactory(context.Background()).CreateRetryableClient()
+		resp, err := client.Get(server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
+
+	if got := newConns.Load(); got != 1 {
+		t.Errorf("5 requests from 5 clients opened %d connections, want 1", got)
 	}
 }
