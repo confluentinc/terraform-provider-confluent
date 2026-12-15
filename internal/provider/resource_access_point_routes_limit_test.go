@@ -21,14 +21,18 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 )
 
-// The number of egress routes on a PNI access point is a quota enforced by the API (10, then raised
-// to 20), so the provider must not cap it client-side. These tests run plan-time validation only
-// (no API calls) and fail if a MaxItems on routes is reintroduced.
-func pniAccessPointConfig(routeCount int) *terraform.ResourceConfig {
+// The number of egress routes on a PNI access point is a quota enforced by the API, so the provider
+// must not limit it at plan time. The provider used to cap `routes` at 10 (MaxItems), which blocked
+// users after the API quota was raised to 20.
+
+// accessPointWithRoutes returns a valid aws_private_network_interface access point config
+// that has exactly routeCount routes. Everything except the routes is fixed.
+func accessPointWithRoutes(routeCount int) *terraform.ResourceConfig {
 	routes := make([]interface{}, routeCount)
 	for i := range routes {
-		routes[i] = fmt.Sprintf("10.%d.0.0/16", i)
+		routes[i] = fmt.Sprintf("10.%d.0.0/16", i) // 10.0.0.0/16, 10.1.0.0/16, ...
 	}
+
 	return terraform.NewResourceConfigRaw(map[string]interface{}{
 		"display_name": "pni-access-point",
 		"environment":  []interface{}{map[string]interface{}{"id": "env-abc123"}},
@@ -41,11 +45,25 @@ func pniAccessPointConfig(routeCount int) *terraform.ResourceConfig {
 	})
 }
 
-func TestAccessPointPNIRoutesHasNoClientSideMaxItems(t *testing.T) {
-	// 10 was the old client-side cap, 20 is the current API quota, 50 proves there is no cap at all.
-	for _, n := range []int{1, 10, 11, 20, 50} {
-		if diags := accessPointResource().Validate(pniAccessPointConfig(n)); diags.HasError() {
-			t.Errorf("%d routes must pass plan-time validation, got: %v", n, diags)
-		}
+// Plan-time validation only: no API calls. This fails if MaxItems is added back to `routes`.
+func TestAccessPointRoutesAreNotLimitedAtPlanTime(t *testing.T) {
+	tests := []struct {
+		name       string
+		routeCount int
+	}{
+		{"one route", 1},
+		{"10 routes (the old provider limit)", 10},
+		{"11 routes (just over the old limit)", 11},
+		{"20 routes (the current API quota)", 20},
+		{"50 routes (well over any quota)", 50},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			diags := accessPointResource().Validate(accessPointWithRoutes(tc.routeCount))
+			if diags.HasError() {
+				t.Errorf("expected %d routes to pass plan-time validation, got: %v", tc.routeCount, diags)
+			}
+		})
 	}
 }
