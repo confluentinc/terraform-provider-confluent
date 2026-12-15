@@ -313,7 +313,6 @@ func paramAwsPrivateNetworkInterfaceSchema() *schema.Schema {
 				paramRoutes: {
 					Type:        schema.TypeList,
 					Optional:    true,
-					MaxItems:    10,
 					Elem:        &schema.Schema{Type: schema.TypeString},
 					Description: "List of egress CIDR routes for the Confluent Private Network Interface.",
 				},
