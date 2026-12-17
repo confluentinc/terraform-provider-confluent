@@ -79,6 +79,7 @@ const (
 	orgMaxRetriesFloor                        = 9
 	rateLimitedAPIMaxRetriesFloor             = 12
 	retryWaitJitterDivisor                    = 5 // retry waits get up to 1/5 (20%) extra
+	retryAfterWaitMax                         = 10 * time.Minute
 	connectAPICreateTimeout                   = 24 * time.Hour
 	connectAPIWaitAfterCreate                 = 5 * time.Second
 	connectArtifactLoggingKey                 = "connect_artifact_id"
