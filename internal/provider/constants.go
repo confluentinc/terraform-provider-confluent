@@ -725,6 +725,7 @@ const (
 	providerGcp                               = "GCP"
 	providerIntegrationLoggingKey             = "provider_integration_id"
 	qualifiedName                             = "qualifiedName"
+	rateLimitedErrorHint                      = "Confluent Cloud is rate-limiting these requests: lower Terraform's -parallelism (the default is 10) or raise max_retries in the provider configuration."
 	rbacWaitAfterCreateToSync                 = 90 * time.Second
 	recordEntityType                          = "sr_record"
 	regionKind                                = "Region"
