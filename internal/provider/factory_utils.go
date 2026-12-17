@@ -6,6 +6,8 @@ import (
 	"math"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/hashicorp/go-retryablehttp"
@@ -320,37 +322,36 @@ func rateLimitBackoff(minWait, maxWait time.Duration, attemptNum int, resp *http
 	return lower + rand.N(upper-lower+1)
 }
 
-func customErrorHandler(resp *http.Response, err error, retries int) (*http.Response, error) {
-	if resp != nil {
-		body := resp.Body
-		defer body.Close()
-		if resp.StatusCode == 429 {
-			return customErrorHandlerCode(resp, err, retries, "received HTTP 429 Too Many Requests")
-		} else if resp.StatusCode == 500 {
-			return customErrorHandlerCode(resp, err, retries, "received HTTP 500 Internal Server Error")
-		} else if resp.StatusCode == 501 {
-			return customErrorHandlerCode(resp, err, retries, "received HTTP 501 Not Implemented")
-		} else if resp.StatusCode == 502 {
-			return customErrorHandlerCode(resp, err, retries, "received HTTP 502 Bad Gateway")
-		} else if resp.StatusCode == 503 {
-			return customErrorHandlerCode(resp, err, retries, "received HTTP 503 Service Unavailable")
-		} else if resp.StatusCode == 504 {
-			return customErrorHandlerCode(resp, err, retries, "received HTTP 504 Gateway Timeout")
-		} else if resp.StatusCode == 505 {
-			return customErrorHandlerCode(resp, err, retries, "received HTTP 505 HTTP Version Not Supported")
-		} else if resp.StatusCode > 505 && resp.StatusCode < 600 {
-			return customErrorHandlerCode(resp, err, retries, "received HTTP 5xx error")
+// customErrorHandler runs when a request stops retrying. If the request was retried, its error reads
+// `Get "https://...": request failed after N attempts: ` followed by the response's status or the request's error.
+func customErrorHandler(resp *http.Response, err error, numTries int) (*http.Response, error) {
+	if err == nil {
+		// Return the 429 or 5xx response, not an error, so the SDK builds the error with the API's detail.
+		if resp != nil && resp.Request != nil && numTries > 1 {
+			resp.Status = fmt.Sprintf("%s: request failed after %d attempts: %s", methodAndURL(resp.Request), numTries, resp.Status)
 		}
+		return resp, nil
 	}
-	return resp, err
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	if numTries <= 1 {
+		return nil, err
+	}
+	// Strip the duplicate method and URL: net/http adds `Get "https://...": ` again outside this error.
+	if urlErr, ok := err.(*url.Error); ok {
+		err = urlErr.Err
+	}
+	return nil, fmt.Errorf("request failed after %d attempts: %w", numTries, err)
 }
 
-func customErrorHandlerCode(resp *http.Response, err error, retries int, text string) (*http.Response, error) {
-	if err == nil {
-		return resp, fmt.Errorf(text+": (URL: %s, Method: %s, Retries: %d)", resp.Request.URL, resp.Request.Method, retries)
-	} else {
-		return resp, fmt.Errorf(text+": %v (URL: %s, Method: %s, Retries: %d)", err, resp.Request.URL, resp.Request.Method, retries)
+// methodAndURL returns the request's method and URL as net/http writes them in its errors: `Get "https://..."`.
+func methodAndURL(req *http.Request) string {
+	method := req.Method
+	if method == "" {
+		method = http.MethodGet
 	}
+	return fmt.Sprintf("%s %q", method[:1]+strings.ToLower(method[1:]), req.URL.Redacted())
 }
 
 // Logger is used to log messages from retryablehttp.Client to tflog.

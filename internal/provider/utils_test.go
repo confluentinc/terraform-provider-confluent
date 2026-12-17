@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -3799,6 +3800,66 @@ func TestExtractRequiredStringValueFromMap(t *testing.T) {
 			}
 			if err == nil && result != tt.expected {
 				t.Errorf("got %q; want %q", result, tt.expected)
+			}
+		})
+	}
+}
+
+// unparsedSDKError is an error an SDK returns for a status it doesn't parse, such as a 429 or 503.
+// It lets the tests below set the status and body directly, without a server.
+type unparsedSDKError struct {
+	status string
+	body   string
+}
+
+func (e unparsedSDKError) Error() string      { return e.status }
+func (e unparsedSDKError) Body() []byte       { return []byte(e.body) }
+func (e unparsedSDKError) Model() interface{} { return nil }
+
+func TestCreateDescriptiveErrorReadsTheBodyTheSDKDidntParse(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"errors[0].detail", unparsedSDKError{"Get \"https://api.confluent.cloud/org/v2/environments\": request failed after 7 attempts: 503 Service Unavailable", `{"errors":[{"status":"503","detail":"The service is temporarily unavailable."}]}`},
+			"Get \"https://api.confluent.cloud/org/v2/environments\": request failed after 7 attempts: 503 Service Unavailable: The service is temporarily unavailable."},
+		{"message, as Kafka REST and Connect send", unparsedSDKError{"503 Service Unavailable", `{"error_code":50301,"message":"Kafka is unavailable"}`},
+			"503 Service Unavailable: Kafka is unavailable"},
+		{"an empty detail falls back to message", unparsedSDKError{"500 Internal Server Error", `{"errors":[{"detail":" "}],"message":"Oops"}`},
+			"500 Internal Server Error: Oops"},
+		{"a body that isn't JSON adds nothing", unparsedSDKError{"502 Bad Gateway", `<html><body>Bad Gateway</body></html>`},
+			"502 Bad Gateway"},
+		{"429 adds the hint", unparsedSDKError{"Get \"https://api.confluent.cloud/org/v2/environments\": request failed after 7 attempts: 429 Too Many Requests", `{"errors":[{"status":"429","detail":"Too many requests."}]}`},
+			"Get \"https://api.confluent.cloud/org/v2/environments\": request failed after 7 attempts: 429 Too Many Requests: Too many requests. " + rateLimitedErrorHint},
+		{"429 without a body adds the hint", unparsedSDKError{"Get \"https://api.confluent.cloud/org/v2/environments\": request failed after 7 attempts: 429 Too Many Requests", ``},
+			"Get \"https://api.confluent.cloud/org/v2/environments\": request failed after 7 attempts: 429 Too Many Requests. " + rateLimitedErrorHint},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := createDescriptiveError(tt.err); got == nil || got.Error() != tt.want {
+				t.Errorf("\n  want: %s\n  got:  %v", tt.want, got)
+			}
+		})
+	}
+}
+
+func TestIsRateLimitedError(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+		resp []*http.Response
+		want bool
+	}{
+		{"429 response", errors.New("anything"), []*http.Response{{StatusCode: 429}}, true},
+		{"the response wins over the error text", unparsedSDKError{status: "429 Too Many Requests"}, []*http.Response{{StatusCode: 404}}, false},
+		{"SDK error for a 429, no response", unparsedSDKError{status: "Get \"https://api.confluent.cloud/org/v2/environments\": request failed after 7 attempts: 429 Too Many Requests"}, nil, true},
+		{"SDK error for a 429, nil response", unparsedSDKError{status: "429 Too Many Requests"}, []*http.Response{nil}, true},
+		{"SDK error for a 404", unparsedSDKError{status: "404 Not Found"}, nil, false},
+		{"plain error that starts with 429", errors.New("429 Too Many Requests"), nil, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isRateLimitedError(tt.err, tt.resp...); got != tt.want {
+				t.Errorf("isRateLimitedError = %t, want %t", got, tt.want)
 			}
 		})
 	}
