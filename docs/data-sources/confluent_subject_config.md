@@ -22,15 +22,21 @@ provider "confluent" {
   cloud_api_secret = var.confluent_cloud_api_secret # optionally use CONFLUENT_CLOUD_API_SECRET env var
 }
 
+data "confluent_schema_registry_cluster" "essentials" {
+  environment {
+    id = "env-xyz456"
+  }
+}
+
 data "confluent_subject_config" "example" {
   schema_registry_cluster {
-    id = confluent_schema_registry_region.essentials.id
+    id = data.confluent_schema_registry_cluster.essentials.id
   }
-  rest_endpoint = confluent_schema_registry_region.essentials.rest_endpoint
+  rest_endpoint = data.confluent_schema_registry_cluster.essentials.rest_endpoint
   subject_name = "proto-purchase-value"
   credentials {
-    key    = "<Schema Registry API Key for confluent_schema_registry_region.essentials>"
-    secret = "<Schema Registry API Secret for confluent_schema_registry_region.essentials>"
+    key    = "<Schema Registry API Key for data.confluent_schema_registry_cluster.essentials>"
+    secret = "<Schema Registry API Secret for data.confluent_schema_registry_cluster.essentials>"
   }
 }
 
@@ -78,5 +84,7 @@ In addition to the preceding arguments, the following attributes are exported:
 - `id` - (Required String) The ID of the Subject Config, in the format `<Schema Registry cluster ID>/<Subject name>`, for example, `lsrc-abc123/test-subject`.
 - `compatibility_level` - (Optional String) The Compatibility Level of the specified subject. Accepted values are: `BACKWARD`, `BACKWARD_TRANSITIVE`, `FORWARD`, `FORWARD_TRANSITIVE`, `FULL`, `FULL_TRANSITIVE`, and `NONE`. See the [Compatibility Types](https://docs.confluent.io/platform/current/schema-registry/avro.html#compatibility-types) for more details.
 - `compatibility_group` - (Optional String) The Compatibility Group of the specified subject. 
+- `compatibility_policy` - (Optional String) The Compatibility Policy of the specified subject. Accepted values are: `LENIENT`, `LOGICAL`, and `STRICT`.
 - `normalize` - (Optional Boolean) Whether schemas are automatically normalized when registered or passed during lookups.
 - `alias` - (Optional String) The subject name that this subject is an alias for. 
+- `alias_for_deks` - (Optional String) The subject name that this subject is an alias for, but only in the context of DEK Registry calls.

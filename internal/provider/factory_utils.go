@@ -3,7 +3,10 @@ package provider
 import (
 	"context"
 	"fmt"
+	"math"
+	"math/rand/v2"
 	"net/http"
+	"time"
 
 	"github.com/hashicorp/go-retryablehttp"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
@@ -200,6 +203,13 @@ func WithMaxRetries(maxRetries int) RetryableClientFactoryOption {
 	}
 }
 
+// maxRetriesWithFloor returns max_retries, but at least floor, for clients that need more retries than the default:
+// API keys, IAM, RBAC, Org, and Connect, which large configurations most often rate-limit.
+// A lower max_retries doesn't lower their retries.
+func maxRetriesWithFloor(configuredMaxRetries, floor int) int {
+	return max(configuredMaxRetries, floor)
+}
+
 func NewRetryableClientFactory(ctx context.Context, opts ...RetryableClientFactoryOption) *RetryableClientFactory {
 	c := &RetryableClientFactory{
 		ctx: ctx,
@@ -213,13 +223,13 @@ func NewRetryableClientFactory(ctx context.Context, opts ...RetryableClientFacto
 // CreateRetryableClient creates retryable HTTP client that performs automatic retries with exponential backoff for 429
 // and 5** (except 501) errors. Otherwise, the response is returned and left to the caller to interpret.
 func (f RetryableClientFactory) CreateRetryableClient() *http.Client {
-	// Implicitly using default retry configuration
-	// under the assumption is it's OK to spend retrying a single HTTP call around 15 seconds in total: 1 + 2 + 4 + 8
-	// An exponential backoff equation: https://github.com/hashicorp/go-retryablehttp/blob/master/client.go#L493
-	// retryWaitMax = math.Pow(2, float64(attemptNum)) * float64(retryWaitMin)
+	// max_retries defaults to 6, so by default a single HTTP call spends about 26 seconds retrying a 5xx or a connection
+	// error in total: 1 + 1.6 + 2.56 + 4.096 + 6.55 + 10.49
+	// API keys, IAM, RBAC and Connect clients retry at least 12 times, and Org at least 9.
+	// An exponential backoff equation (retryBackoff):
+	// retryWaitMax = math.Pow(retryExponentialBackoffFactor, float64(attemptNum)) * float64(retryWaitMin)
 	// defaultRetryWaitMin = 1 * time.Second
 	// defaultRetryWaitMax = 30 * time.Second
-	// defaultRetryMax     = 4
 
 	retryClient := retryablehttp.NewClient()
 	logger := retryClientLogger{f.ctx}
@@ -229,6 +239,9 @@ func (f RetryableClientFactory) CreateRetryableClient() *http.Client {
 	}
 
 	retryClient.ErrorHandler = customErrorHandler
+	// Note each attempt's outcome for client analytics; the decision is still DefaultRetryPolicy's.
+	retryClient.CheckRetry = recordingRetryPolicy(retryablehttp.DefaultRetryPolicy)
+	retryClient.Backoff = rateLimitBackoff
 
 	// Create a logger for retryablehttp
 	// This logger will be used to send retryablehttp's internal logs to tflog
@@ -239,9 +252,72 @@ func (f RetryableClientFactory) CreateRetryableClient() *http.Client {
 	standardClient.Transport = &loggingTransport{
 		transport: standardClient.Transport,
 		ctx:       f.ctx,
+		retryMax:  retryClient.RetryMax,
 	}
 
 	return standardClient
+}
+
+// retryBackoff honors the Retry-After header of a 429 or 503 response.
+// If the response has no Retry-After header, it backs off exponentially:
+// minWait * retryExponentialBackoffFactor^attemptNum, capped at maxWait.
+// Clients reach it only through jitteredBackoff, for responses other than 429/503 (rateLimitBackoff handles those).
+func retryBackoff(minWait, maxWait time.Duration, attemptNum int, resp *http.Response) time.Duration {
+	if retryAfter, ok := parseRetryAfter(resp); ok {
+		return retryAfter
+	}
+	wait := float64(minWait) * math.Pow(retryExponentialBackoffFactor, float64(attemptNum))
+	if wait >= float64(maxWait) {
+		return maxWait
+	}
+	return time.Duration(wait)
+}
+
+// parseRetryAfter reads the Retry-After header of a 429 or 503 response, which can be a number of seconds or an HTTP
+// date. It returns the wait and true, or 0 and false when the header is missing or invalid, or the response isn't a
+// 429 or 503.
+func parseRetryAfter(resp *http.Response) (time.Duration, bool) {
+	if resp == nil || (resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusServiceUnavailable) {
+		return 0, false
+	}
+
+	// DefaultBackoff returns the parsed Retry-After (0 or more) when the header is valid, and otherwise its exponential wait.
+	// a negative result means the header was missing or invalid.
+	retryAfter := retryablehttp.DefaultBackoff(-1, -1, 0, resp)
+	return retryAfter, retryAfter >= 0
+}
+
+// jitteredBackoff adds up to 20% to retryBackoff's wait.
+func jitteredBackoff(minWait, maxWait time.Duration, attemptNum int, resp *http.Response) time.Duration {
+	return withJitter(retryBackoff(minWait, maxWait, attemptNum, resp))
+}
+
+// withJitter adds a random 0-20% to wait. Zero, negative and near-overflow waits are returned unchanged.
+func withJitter(wait time.Duration) time.Duration {
+	spread := wait / retryWaitJitterDivisor
+	if spread <= 0 || wait > math.MaxInt64-spread {
+		return wait
+	}
+	return wait + rand.N(spread+1)
+}
+
+// rateLimitBackoff waits a random time between the exponential wait (capped at maxWait/2) and twice that (at most
+// maxWait) on 429/503, using Retry-After only as a floor; a floor at or above maxWait gets up to 20% extra instead.
+// Other responses use jitteredBackoff.
+func rateLimitBackoff(minWait, maxWait time.Duration, attemptNum int, resp *http.Response) time.Duration {
+	if resp == nil || (resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusServiceUnavailable) {
+		return jitteredBackoff(minWait, maxWait, attemptNum, resp)
+	}
+	// The floor grows like retryBackoff, capped at maxWait/2; a valid Retry-After raises it.
+	lower := min(retryBackoff(minWait, maxWait, attemptNum, nil), maxWait/2)
+	if retryAfter, ok := parseRetryAfter(resp); ok {
+		lower = max(lower, retryAfter)
+	}
+	if lower >= maxWait {
+		return withJitter(lower)
+	}
+	upper := min(2*lower, maxWait)
+	return lower + rand.N(upper-lower+1)
 }
 
 func customErrorHandler(resp *http.Response, err error, retries int) (*http.Response, error) {
@@ -311,11 +387,22 @@ func (l retryClientLogger) additionalFields(keysAndValues []interface{}) map[str
 type loggingTransport struct {
 	transport http.RoundTripper
 	ctx       context.Context
+	// retryMax is the wrapped retry client's RetryMax, used to tell a request that ran
+	// out of retries from one whose context ended mid-retry.
+	retryMax int
 }
 
 func (t *loggingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	// 1. Call the original transport to do the actual HTTP work
+	// Record the host for client analytics before sending, so failed requests count too.
+	if req.URL != nil {
+		recordAPIHost(req.Context(), req.URL.Hostname())
+	}
+
+	// 1. Call the original transport to do the actual HTTP work. It runs every retry,
+	// so this sees one call per request and the tracker sees each attempt.
+	req, attempts := withRequestAttempts(req)
 	resp, err := t.transport.RoundTrip(req)
+	finishRequest(req, attempts, t.retryMax)
 
 	// 2. Add our logging logic on top to output request_id for HTTP requests
 	if err == nil && resp != nil && resp.Header != nil && req.URL != nil {

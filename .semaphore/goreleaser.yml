@@ -17,8 +17,8 @@ blocks:
             - sudo chmod -R 777 /Users/semaphore/.local/
             - sudo chown -R semaphore /Users/semaphore/.config/
             - sudo chmod -R 777 /Users/semaphore/.config/
-            - sudo sem-version go 1.25.12
-            - mise use --global go@1.25.12
+            - sudo sem-version go 1.26.11
+            - mise use --global go@1.26.11
             - checkout
             - cd ..
             - wget "https://go.dev/dl/go$(cat terraform-provider-confluent*/.go-version).src.tar.gz"
@@ -29,6 +29,8 @@ blocks:
             - cat ../go-openssl/patches/*.patch | gpatch -p1
             - sed -i '' 's/linux/darwin/' src/crypto/internal/backend/nobackend.go
             - sed -i '' 's/linux/darwin/' src/crypto/internal/backend/openssl.go
+            - sed -i '' 's/linux/darwin/' src/crypto/internal/backend/bbig/nobackend.go
+            - sed -i '' 's/linux/darwin/' src/crypto/internal/backend/bbig/big.go
             - sed -i '' 's/"libcrypto.so.%s"/"libcrypto.%s.dylib"/' src/crypto/internal/backend/openssl.go
             - cd src/
             - CGO_CFLAGS="-Wno-error=gnu-folding-constant" ./make.bash -v
@@ -45,7 +47,7 @@ blocks:
       jobs:
         - name: goreleaser
           commands:
-            - sem-version go 1.25.12
+            - sem-version go 1.26.11
             - export "GOPATH=$(go env GOPATH)"
             - export "GITHUB_TOKEN=${GITHUB_TOKEN_WRITE}"
             - >-
@@ -57,6 +59,7 @@ blocks:
             - . vault-setup
             # GitHub token is required for running GoReleaser
             - . vault-get-secret apif/signing-key
+            - . vault-get-secret goreleaser/pro-license --vault-role=default --secret-key=goreleaser_key --export-as=GORELEASER_KEY
             # Import GPG private key
             - echo -e "${GPG_PRIVATE_KEY}" | gpg --import --batch --no-tty
             - echo "foo" > temp.txt
@@ -75,4 +78,4 @@ blocks:
             - artifact pull workflow darwin-fips_darwin_amd64_v1 --force
             - artifact pull workflow darwin-fips_darwin_arm64 --force
             - cd ..
-            - DISTRIBUTION=pro VERSION=v1.25.1-pro ./scripts/run-goreleaser.sh release --config .goreleaser.yml --key $(vault kv get -field goreleaser_key v1/ci/kv/cli/release)
+            - DISTRIBUTION=pro VERSION=v1.25.1-pro ./scripts/run-goreleaser.sh release --config .goreleaser.yml

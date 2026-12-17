@@ -4,7 +4,17 @@ TEST?=./...
 NAME        := terraform-provider-confluent
 # Build variables
 BUILD_DIR   := bin
+# The release path (release-ci) runs only under CI, the only place the next version is pushed as a
+# tag. There, read the newest tag from origin, not the local clone: CI fetches only tags reachable
+# from the built branch, so a tag already pushed onto an off-branch commit is invisible locally, gets
+# recomputed, and fails to push as "already exists", wedging the release. Off CI keep the local-tag
+# lookup: VERSION is expanded at parse time (via CLEAN_VERSION :=), so an unconditional ls-remote
+# would hit the network on every make target. sort -V = max; $$-anchor skips "-deleted"/peeled refs.
+ifeq ($(CI),true)
+VERSION     ?= $(shell git ls-remote --tags origin 2>/dev/null | grep -Eo 'v[0-9]+\.[0-9]+\.[0-9]+$$' | sort -V | tail -n 1)
+else
 VERSION     ?= $(shell git tag --sort=-creatordate | grep -v ".*deleted" | head -n 1)
+endif
 # Go variables
 GOENV         := GO111MODULE=on
 GOCMD         := $(GOENV) go
@@ -237,6 +247,12 @@ live-test-smoke:
 build-otel-smoke-metric:
 	$(GOBUILD) -o ./$(BUILD_DIR)/otel-smoke-metric ./cmd/otel-smoke-metric
 
+# Walks the runtime ResourcesMap and rewrites internal/provider/telemetry_attrs_allowlist.json.
+# Run this and commit the result whenever a resource's schema attributes change.
+.PHONY: telemetry-attrs
+telemetry-attrs: ## Regenerate the client-analytics attribute allowlist
+	@ $(MAKE) --no-print-directory log-$@
+	$(GOCMD) run ./cmd/telemetry-attrs-gen
 
 install: build
 	mkdir -p ~/.terraform.d/plugins/$(GOOS)_$(GOARCH)

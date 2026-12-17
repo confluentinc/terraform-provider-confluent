@@ -121,14 +121,14 @@ resource "confluent_network" "aws-transit-gateway-attachment" {
 
 The following arguments are supported:
 
-- `display_name` - (Required String) The name of the Network.
+- `display_name` - (Optional String) The name of the Network.
 - `cloud` - (Required String) The cloud service provider in which the network exists. Accepted values are: `AWS`, `AZURE`, and `GCP`.
 - `region` - (Required String) The cloud provider region where the network exists.
 - `cidr` - (Optional String) The IPv4 CIDR block to be used for the network. Must be `/16`. Required for VPC peering and AWS TransitGateway.
 - `reserved_cidr` - (Optional String) The reserved IPv4 CIDR block to be used for the network. Must be `/24`. If not specified, Confluent Cloud Network uses `172.20.255.0/24`.
 - `zone_info` (Optional Configuration Blocks) Each item represents information related to a single zone. It supports the following:
-  - `zone_id` - (Required String) Cloud provider zone ID.
-  - `cidr` - (Required String) The IPv4 CIDR block to be used for the network. Must be `/27`. Required for VPC peering and AWS TransitGateway.
+  - `zone_id` - (Optional String) Cloud provider zone ID.
+  - `cidr` - (Optional String) The IPv4 CIDR block to be used for the network. Must be `/27`. Required for VPC peering and AWS TransitGateway.
 
 - `connection_types` - (Required List of String) The list of connection types that may be used with the network. Accepted connection types are: `PEERING`, `TRANSITGATEWAY`, and `PRIVATELINK`.
 - `zones` - (Optional List of String) The 3 availability zones for this network. They can optionally be specified for AWS networks
@@ -171,6 +171,15 @@ In addition to the preceding arguments, the following attributes are exported:
     - `private_service_connect_service_attachments` - (Optional Map) The mapping of zones to Private Service Connect Service Attachments if available. Keys are zones and values are [GCP Private Service Connect service attachment](https://cloud.google.com/vpc/docs/configure-private-service-connect-producer#api_7).
 
 -> **Note:** Use `aws[0]`, `azure[0]`, or `gcp[0]` prefix for referencing these attributes, for example, `confluent_network.private-link.azure[0].private_link_service_aliases`.
+
+## Timeouts
+
+The `timeouts` block sets how long Terraform waits for these operations to finish ([Terraform documentation](https://developer.hashicorp.com/terraform/language/resources/configure#define-operation-timeouts)):
+
+- `create` - (Default `2h`) How long to wait for the network to be provisioned.
+- `delete` - (Default `5h`) How long to wait for the network to be deleted.
+
+-> **Note:** Each value limits the whole operation, including retried API requests, and can be set higher or lower than the default. See [Timeouts](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs#timeouts) for details.
 
 ## Import
 

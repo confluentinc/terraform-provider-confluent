@@ -35,7 +35,7 @@ resource "confluent_gateway" "main" {
 
 The following arguments are supported:
 
-- `display_name` - (Optional String) The name of the Gateway.
+- `display_name` - (Required String) The name of the Gateway.
 - `environment` (Required Configuration Block) supports the following:
   - `id` - (Required String) The ID of the Environment that the Gateway belongs to, for example, `env-abc123`.
 - `aws_egress_private_link_gateway` (Optional Configuration Block) supports the following:
@@ -69,6 +69,14 @@ In addition to the preceding arguments, the following attributes are exported:
   - `private_link_service_resource_id` - (Required String) Resource ID of the Confluent Cloud Private Link Service.
 - `gcp_ingress_private_service_connect_gateway` (Optional Configuration Block) supports the following:
   - `private_service_connect_service_attachment` - (Required String) URI of the Private Service Connect Service Attachment in Confluent Cloud.
+
+## Timeouts
+
+The `timeouts` block sets how long Terraform waits for these operations to finish ([Terraform documentation](https://developer.hashicorp.com/terraform/language/resources/configure#define-operation-timeouts)):
+
+- `create` - (Default `2h`) How long to wait for the gateway to be provisioned.
+
+-> **Note:** Each value limits the whole operation, including retried API requests, and can be set higher or lower than the default. See [Timeouts](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs#timeouts) for details.
 
 ## Import
 

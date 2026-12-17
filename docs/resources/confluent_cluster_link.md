@@ -121,6 +121,8 @@ The following arguments are supported:
 
 !> **Warning:** Terraform doesn't encrypt the sensitive `credentials` value of the `confluent_cluster_link` resource, so you must keep your state file secure to avoid exposing it. Refer to the [Terraform documentation](https://www.terraform.io/docs/language/state/sensitive-data.html) to learn more about securing your state file.
 
+-> **Note:** When using OAuth authentication in the provider block, Confluent Cloud stores the provider's OAuth client ID and client secret on the outbound cluster link object, so the link can keep obtaining new access tokens on its own after `terraform apply`. They are stored [encrypted](https://docs.confluent.io/cloud/current/multi-cloud/cluster-linking/security-cloud.html), can't be read back through the API, and aren't written to Terraform state.
+
 -> **Note:** See [Supported Cluster Types](https://docs.confluent.io/cloud/current/multi-cloud/cluster-linking/index.html#supported-cluster-types) to determine supported options for source and destination clusters.
 
 -> **Note:** Exactly one from the `rest_endpoint` and `bootstrap_endpoint` attributes must be specified.
@@ -131,6 +133,14 @@ In addition to the preceding arguments, the following attributes are exported:
 
 - `id` - (Required String) The composite ID of the Cluster Link resource, in the format `<Kafka cluster ID>/<Cluster link name>`, for example, `lkc-abc123/my-cluster-link`.
 - `cluster_link_id` - (Required String) The actual Cluster Link ID assigned from Confluent Cloud that uniquely represents a link between two Kafka clusters, for example, `qz0HDEV-Qz2B5aPFpcWQJQ`.
+
+## Timeouts
+
+The `timeouts` block sets how long Terraform waits for these operations to finish ([Terraform documentation](https://developer.hashicorp.com/terraform/language/resources/configure#define-operation-timeouts)):
+
+- `delete` - (Default `1h`) How long to wait for the cluster link to be deleted.
+
+-> **Note:** Each value limits the whole operation, including retried API requests, and can be set higher or lower than the default. See [Timeouts](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs#timeouts) for details.
 
 ## Import
 

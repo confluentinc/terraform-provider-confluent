@@ -104,6 +104,9 @@ func clusterLinkResource() *schema.Resource {
 				ValidateDiagFunc: clusterLinkSettingsKeysValidate,
 			},
 		},
+		Timeouts: &schema.ResourceTimeout{
+			Delete: schema.DefaultTimeout(clusterLinkDeleteTimeout),
+		},
 	}
 }
 
@@ -444,7 +447,7 @@ func clusterLinkDelete(ctx context.Context, d *schema.ResourceData, meta interfa
 		return diag.Errorf("error deleting Cluster Link %q: %s", d.Id(), createDescriptiveError(err, resp))
 	}
 
-	if err := waitForClusterLinkToBeDeleted(kafkaRestClient.apiContext(ctx), kafkaRestClient, linkName, meta.(*Client).isAcceptanceTestMode); err != nil {
+	if err := waitForClusterLinkToBeDeleted(kafkaRestClient.apiContext(ctx), kafkaRestClient, linkName, meta.(*Client).isAcceptanceTestMode, d.Timeout(schema.TimeoutDelete)); err != nil {
 		return diag.Errorf("error waiting for Cluster Link %q to be deleted: %s", d.Id(), createDescriptiveError(err, resp))
 	}
 
@@ -518,6 +521,17 @@ func clusterLinkImport(ctx context.Context, d *schema.ResourceData, meta interfa
 		localClusterApiSecret:  localClusterApiSecret,
 		remoteClusterApiKey:    remoteClusterApiKey,
 		remoteClusterApiSecret: remoteClusterApiSecret,
+	}
+
+	// Fail early with a clear message instead of "unsupported protocol scheme" later on.
+	importRestEndpointEnvVar, importRestEndpoint := importSourceKafkaRestEndpointEnvVar, sourceRestEndpoint
+	if linkMode == linkModeBidirectional {
+		importRestEndpointEnvVar, importRestEndpoint = importLocalKafkaRestEndpointEnvVar, localRestEndpoint
+	} else if linkMode == linkModeDestination {
+		importRestEndpointEnvVar, importRestEndpoint = importDestinationKafkaRestEndpointEnvVar, destinationRestEndpoint
+	}
+	if importRestEndpoint == "" {
+		return nil, fmt.Errorf("error importing Cluster Link %q: the %s environment variable must be set to the Kafka REST endpoint of the cluster (for example, https://pkc-xxxxx.us-west-2.aws.confluent.cloud:443)", d.Id(), importRestEndpointEnvVar)
 	}
 
 	var kafkaRestClient *KafkaRestClient

@@ -131,6 +131,8 @@ The following arguments are supported:
 
 -> **Note:** When using OAuth authentication in the provider block, `destination_schema_registry_cluster.id` is required and credentials blocks for both source and destination schema registry clusters must be removed.
 
+-> **Note:** When using OAuth authentication in the provider block, Confluent Cloud stores the provider's OAuth client ID and client secret on the exporter object, so the exporter can keep authenticating to the destination Schema Registry cluster on its own after `terraform apply`. They aren't written to Terraform state. If `bearer.auth.client.id` and `bearer.auth.client.secret` are set in `config`, those values are used instead.
+
 ## Attributes Reference
 
 In addition to the preceding arguments, the following attributes are exported:
@@ -140,6 +142,15 @@ In addition to the preceding arguments, the following attributes are exported:
 -> **Note:** You must pause the exporter when updating configs, but not when deleting the exporter. Because the provider will pause the exporter automatically before attempting to delete an exporter
 
 -> **Note:** Please refer [this guide](https://docs.confluent.io/cloud/current/sr/schema-linking.html) for more exporter instructions.
+
+## Timeouts
+
+The `timeouts` block sets how long Terraform waits for these operations to finish ([Terraform documentation](https://developer.hashicorp.com/terraform/language/resources/configure#define-operation-timeouts)):
+
+- `create` - (Default `12h`) How long to wait for the schema exporter to be running or paused.
+- `update` - (Default `12h`) How long to wait for the schema exporter to be running or paused again after it's updated or resumed.
+
+-> **Note:** Each value limits the whole operation, including retried API requests, and can be set higher or lower than the default. See [Timeouts](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs#timeouts) for details.
 
 ## Import
 

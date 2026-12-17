@@ -1,3 +1,108 @@
+## 2.96.0 (November 19th, 2026)
+
+[Full Changelog](https://github.com/confluentinc/terraform-provider-confluent/compare/v2.95.0...v2.96.0)
+
+**Bug fixes:**
+* Improved retry behavior for rate-limited requests (HTTP 429/503) across all resources and data sources, using randomized exponential backoff from 1-2 seconds up to 15-30 seconds while respecting longer `Retry-After` values.
+* Added up to 20% random jitter to retries for other server errors and connection failures, and changed the backoff multiplier from 2x to 1.6x.
+
+## 2.95.0 (November 11th, 2026)
+
+[Full Changelog](https://github.com/confluentinc/terraform-provider-confluent/compare/v2.94.0...v2.95.0)
+
+**New features:**
+* Added a public `xpprovider` Go package that exports the provider constructor, since `internal` packages can't be imported by other Go modules.
+
+## 2.94.0 (November 6th, 2026)
+
+[Full Changelog](https://github.com/confluentinc/terraform-provider-confluent/compare/v2.93.0...v2.94.0)
+
+**New features:**
+* Added support for new `confluent_notifications_subscription` [resource](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/resources/confluent_notifications_subscription) and [data source](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/data-sources/confluent_notifications_subscription), `confluent_notifications_resource_subscription` [resource](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/resources/confluent_notifications_resource_subscription) and [data source](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/data-sources/confluent_notifications_resource_subscription), and `confluent_notifications_resource_preference` [resource](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/resources/confluent_notifications_resource_preference) and [data source](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/data-sources/confluent_notifications_resource_preference).
+* Added support for a new `confluent_notification_type` [data source](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/data-sources/confluent_notification_type).
+
+**Bug fixes:**
+* Fixed a rare issue where the `confluent_kafka_cluster` [resource](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/resources/confluent_kafka_cluster) could plan a destroy and recreate if the cluster's `availability` was lowered on the Confluent side (`MULTI_ZONE` to `SINGLE_ZONE`, or `HIGH` to `LOW`).
+* Removed the 25-entry limit on `cidr_blocks` in the `confluent_ip_group` [resource](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/resources/confluent_ip_group) and on `ip_groups` in the `confluent_ip_filter` [resource](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/resources/confluent_ip_filter). The API now enforces the IP filtering quota at apply time.
+
+## 2.93.0 (October 29th, 2026)
+
+[Full Changelog](https://github.com/confluentinc/terraform-provider-confluent/compare/v2.92.0...v2.93.0)
+
+**New features:**
+* Added the `alias_for_deks` attribute support for `confluent_subject_config` [resource](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/resources/confluent_subject_config) and [data-source](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/data-sources/confluent_subject_config) to support assigning an alternative name (alias) to a schema subject.
+
+## 2.92.0 (October 27th, 2026)
+
+[Full Changelog](https://github.com/confluentinc/terraform-provider-confluent/compare/v2.91.0...v2.92.0)
+
+**Bug fixes:**
+* Removed the Terraform client side validation on `display_name` and `description` attributes for `confluent_notifications_integration` [resource](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/resources/confluent_notifications_integration).
+* Updated the docs for `confluent_cluster_link` [resource](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/resources/confluent_cluster_link) and `confluent_schema_exporter` [resource](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/resources/confluent_schema_exporter) to include OAuth authentication specific application note.
+
+## 2.91.0 (October 14th, 2026)
+
+[Full Changelog](https://github.com/confluentinc/terraform-provider-confluent/compare/v2.90.0...v2.91.0)
+
+**Bug fixes:**
+* Fixed an issue where creating a `confluent_notifications_integration` [resource](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/resources/confluent_notifications_integration) failed with 400 Bad Request: Invalid Json: No schema matches because the provider sent the wrong kind for the target.
+
+**New features:**
+* Added the `compatibility_policy` attribute to the `confluent_subject_config` [resource](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/resources/confluent_subject_config) and [data-source](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/data-sources/confluent_subject_config), and the `confluent_schema_registry_cluster_config` [resource](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/resources/confluent_schema_registry_cluster_config) and [data-source](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/data-sources/confluent_schema_registry_cluster_config).
+
+## 2.90.0 (October 8th, 2026)
+
+[Full Changelog](https://github.com/confluentinc/terraform-provider-confluent/compare/v2.89.0...v2.90.0)
+
+**Bug fixes:**
+* Documented the `max_retries` provider argument and its `TF_PROVIDER_CONFLUENT_MAX_RETRIES` environment variable in the [provider docs](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs), including the minimum of 12 retries for requests to the Connect, IAM, API keys and RBAC APIs.
+
+**New features:**
+* Added a `start_mode` block to the `confluent_flink_materialized_table` [resource](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/resources/confluent_flink_materialized_table) and [data-source](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/data-sources/confluent_flink_materialized_table), letting users control where a Materialized Table begins reading source data on creation and on each evolution (`FROM_BEGINNING`, `FROM_NOW`, `FROM_TIMESTAMP`, `RESUME_OR_FROM_BEGINNING`, `RESUME_OR_FROM_NOW`, `RESUME_OR_FROM_TIMESTAMP`), including an optional `timestamp` and a nested `time_interval`.
+* Added a new optional `assigned_resource_owner` attribute to the `confluent_identity_pool` [resource](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/resources/confluent_identity_pool), `confluent_service_account` [resource](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/resources/confluent_service_account), and `confluent_certificate_pool` [resource](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/resources/confluent_certificate_pool). It assigns a principal as the resource owner on the new resource at creation time. 
+
+## 2.89.0 (October 5th, 2026)
+
+[Full Changelog](https://github.com/confluentinc/terraform-provider-confluent/compare/v2.88.0...v2.89.0)
+
+**Bug fixes:**
+* Fixed an issue where large plans could fail with `429 Too Many Requests` errors. Rate-limited requests to the Connect, IAM, API Key, and RBAC APIs are now retried at least 12 times instead of 4, and Connect API retries now back off with jitter.
+
+## 2.88.0 (September 30th, 2026)
+
+[Full Changelog](https://github.com/confluentinc/terraform-provider-confluent/compare/v2.87.0...v2.88.0)
+
+**New features:**
+* Added new `confluent_switchover_pair` [resource](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/resources/confluent_switchover_pair) and [data source](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/data-sources/confluent_switchover_pair), `confluent_switchover_pairs` [data source](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/data-sources/confluent_switchover_pairs), `confluent_switchover_endpoint` [resource](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/resources/confluent_switchover_endpoint) and [data source](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/data-sources/confluent_switchover_endpoint), and `confluent_switchover_endpoints` [data source](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/data-sources/confluent_switchover_endpoints) to support Kafka cluster disaster recovery switchover in an [Early Access lifecycle stage](https://docs.confluent.io/cloud/current/api.html#section/Versioning/API-Lifecycle-Policy).
+
+## 2.87.0 (September 23rd, 2026)
+
+[Full Changelog](https://github.com/confluentinc/terraform-provider-confluent/compare/v2.86.0...v2.87.0)
+
+**New features:**
+* Added support for new `confluent_notifications_integration` [resource](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/resources/confluent_notifications_integration) and [data source](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/data-sources/confluent_notifications_integration).
+* Added support for a new optional `google_cloud_storage` configuration block to `confluent_tableflow_topic` [resource](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/resources/confluent_tableflow_topic) and [data-source](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/data-sources/confluent_tableflow_topic).
+* Added support for a new optional `biglake_metastore` configuration block to `confluent_catalog_integration` [resource](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/resources/confluent_catalog_integration) and [data-source](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/data-sources/confluent_catalog_integration).
+
+## 2.86.0 (September 10th, 2026) 
+
+[Full Changelog](https://github.com/confluentinc/terraform-provider-confluent/compare/v2.85.0...v2.86.0) 
+
+**New features:**
+* Added a new `confluent_dns_forwarder` [data source](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/data-sources/confluent_dns_forwarder). 
+* Added a new `confluent_plugin` [data source](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/data-sources/confluent_plugin) that looks up a Custom Connect Plugin by `id` within an environment.
+
+**Bug fixes:**
+* Changed a field inside the `forward_via_ip` and `forward_via_gcp_dns_zones` block, so `confluent_dns_forwarder` [resource](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/resources/confluent_dns_forwarder) now correctly plans a resource replacement. 
+* Fixed a 403 error relating to `confluent_rtce_topic` [resource](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/resources/confluent_rtce_topic) refresh caused by an invalid Cloud API key.
+
+## 2.85.0 (August 28th, 2026)
+
+[Full Changelog](https://github.com/confluentinc/terraform-provider-confluent/compare/v2.84.0...v2.85.0)
+
+**Bug fixes:**
+* Fixed a bug where creating the `confluent_flink_materialized_table` [resource](https://registry.terraform.io/providers/confluentinc/confluent/latest/docs/resources/confluent_flink_materialized_table) failed with an "unexpected state" error for a table whose query reaches the terminal `COMPLETED` phase.
+
 ## 2.84.0 (August 27th, 2026)
 
 [Full Changelog](https://github.com/confluentinc/terraform-provider-confluent/compare/v2.83.0...v2.84.0)

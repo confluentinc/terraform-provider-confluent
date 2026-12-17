@@ -51,6 +51,7 @@ import (
 	networkingipv1 "github.com/confluentinc/ccloud-sdk-go-v2/networking-ip/v1"
 	networkingprivatelinkv1 "github.com/confluentinc/ccloud-sdk-go-v2/networking-privatelink/v1"
 	networkingv1 "github.com/confluentinc/ccloud-sdk-go-v2/networking/v1"
+	notificationsv1 "github.com/confluentinc/ccloud-sdk-go-v2/notifications/v1"
 	orgv2 "github.com/confluentinc/ccloud-sdk-go-v2/org/v2"
 	providerintegrationv1 "github.com/confluentinc/ccloud-sdk-go-v2/provider-integration/v1"
 	providerintegrationv2 "github.com/confluentinc/ccloud-sdk-go-v2/provider-integration/v2"
@@ -58,6 +59,7 @@ import (
 	srcmv3 "github.com/confluentinc/ccloud-sdk-go-v2/srcm/v3"
 	ssov2 "github.com/confluentinc/ccloud-sdk-go-v2/sso/v2"
 	stsv1 "github.com/confluentinc/ccloud-sdk-go-v2/sts/v1"
+	switchoverv1 "github.com/confluentinc/ccloud-sdk-go-v2/switchover/v1"
 	// cli-tfgen:tf-imports
 )
 
@@ -130,7 +132,9 @@ type Client struct {
 	isAcceptanceTestMode            bool
 	isLiveProductionTestMode        bool
 	isOAuthEnabled                  bool
+	notificationsV1Client           *notificationsv1.APIClient
 	rtceV1Client                    *rtcev1.APIClient
+	switchoverV1Client              *switchoverv1.APIClient
 	// cli-tfgen:tf-client-fields
 }
 
@@ -299,9 +303,9 @@ func New(version, userAgent string) func() *schema.Provider {
 				"max_retries": {
 					Type:         schema.TypeInt,
 					Optional:     true,
-					DefaultFunc:  schema.EnvDefaultFunc("TF_PROVIDER_CONFLUENT_MAX_RETRIES", 4),
+					DefaultFunc:  schema.EnvDefaultFunc("TF_PROVIDER_CONFLUENT_MAX_RETRIES", 6),
 					ValidateFunc: validation.IntAtLeast(4),
-					Description:  "Maximum number of retries of HTTP client. Defaults to 4.",
+					Description:  "Maximum number of retries of HTTP client. Defaults to 6. API keys, IAM, RBAC and Connect API requests retry at least 12 times, and Org API requests at least 9.",
 				},
 				"user_agent_suffix": {
 					Type:        schema.TypeString,
@@ -311,139 +315,168 @@ func New(version, userAgent string) func() *schema.Provider {
 				"oauth": providerOAuthSchema(),
 			},
 			DataSourcesMap: map[string]*schema.Resource{
-				"confluent_catalog_integration":                catalogIntegrationDataSource(),
-				"confluent_certificate_authority":              certificateAuthorityDataSource(),
-				"confluent_certificate_pool":                   certificatePoolDataSource(),
-				"confluent_cluster_link":                       clusterLinkDataSource(),
-				"confluent_connect_artifact":                   connectArtifactDataSource(),
-				"confluent_ip_filter":                          ipFilterDataSource(),
-				"confluent_ip_group":                           ipGroupDataSource(),
-				"confluent_kafka_cluster":                      kafkaDataSource(),
-				"confluent_kafka_clusters":                     kafkaClustersDataSource(),
-				"confluent_kafka_topic":                        kafkaTopicDataSource(),
-				"confluent_environment":                        environmentDataSource(),
-				"confluent_environments":                       environmentsDataSource(),
-				"confluent_group_mapping":                      groupMappingDataSource(),
-				"confluent_ksql_cluster":                       ksqlDataSource(),
-				"confluent_flink_artifact":                     flinkArtifactDataSource(),
-				"confluent_flink_compute_pool":                 computePoolDataSource(),
-				"confluent_flink_compute_pool_config":          flinkComputePoolConfigDataSource(),
-				"confluent_flink_connection":                   flinkConnectionDataSource(),
-				"confluent_flink_materialized_table":           flinkMaterializedTableDataSource(),
-				"confluent_flink_region":                       flinkRegionDataSource(),
-				"confluent_identity_pool":                      identityPoolDataSource(),
-				"confluent_identity_provider":                  identityProviderDataSource(),
-				"confluent_ip_addresses":                       ipAddressesDataSource(),
-				"confluent_kafka_client_quota":                 kafkaClientQuotaDataSource(),
-				"confluent_network":                            networkDataSource(),
-				"confluent_access_point":                       accessPointDataSource(),
-				"confluent_endpoint":                           endpointDataSource(),
-				"confluent_dns_record":                         dnsRecordDataSource(),
-				"confluent_gateway":                            gatewayDataSource(),
-				"confluent_gateways":                           gatewaysDataSource(),
-				"confluent_organization":                       organizationDataSource(),
-				"confluent_peering":                            peeringDataSource(),
-				"confluent_transit_gateway_attachment":         transitGatewayAttachmentDataSource(),
-				"confluent_private_link_access":                privateLinkAccessDataSource(),
-				"confluent_private_link_attachment":            privateLinkAttachmentDataSource(),
-				"confluent_private_link_attachment_connection": privateLinkAttachmentConnectionDataSource(),
-				"confluent_provider_integration":               providerIntegrationDataSource(),
-				"confluent_provider_integration_setup":         providerIntegrationSetupDataSource(),
-				"confluent_provider_integration_authorization": providerIntegrationAuthorizationDataSource(),
-				"confluent_role_binding":                       roleBindingDataSource(),
-				"confluent_schema":                             schemaDataSource(),
-				"confluent_schemas":                            schemasDataSource(),
-				"confluent_users":                              usersDataSource(),
-				"confluent_service_account":                    serviceAccountDataSource(),
-				"confluent_schema_registry_cluster":            schemaRegistryClusterDataSource(),
-				"confluent_schema_registry_clusters":           schemaRegistryClustersDataSource(),
-				"confluent_subject_mode":                       subjectModeDataSource(),
-				"confluent_subject_config":                     subjectConfigDataSource(),
-				"confluent_schema_registry_cluster_config":     schemaRegistryClusterConfigDataSource(),
-				"confluent_schema_registry_cluster_mode":       schemaRegistryClusterModeDataSource(),
-				"confluent_user":                               userDataSource(),
-				"confluent_invitation":                         invitationDataSource(),
-				"confluent_byok_key":                           byokKeyDataSource(),
-				"confluent_network_link_endpoint":              networkLinkEndpointDataSource(),
-				"confluent_network_link_service":               networkLinkServiceDataSource(),
-				"confluent_tableflow_topic":                    tableflowTopicDataSource(),
-				"confluent_tag":                                tagDataSource(),
-				"confluent_tag_binding":                        tagBindingDataSource(),
-				"confluent_business_metadata":                  businessMetadataDataSource(),
-				"confluent_business_metadata_binding":          businessMetadataBindingDataSource(),
-				"confluent_rtce_topic":                         rtceTopicDataSource(),
-				"confluent_schema_registry_kek":                schemaRegistryKekDataSource(),
-				"confluent_schema_registry_dek":                schemaRegistryDekDataSource(),
+				"confluent_catalog_integration":                 catalogIntegrationDataSource(),
+				"confluent_certificate_authority":               certificateAuthorityDataSource(),
+				"confluent_certificate_pool":                    certificatePoolDataSource(),
+				"confluent_cluster_link":                        clusterLinkDataSource(),
+				"confluent_connect_artifact":                    connectArtifactDataSource(),
+				"confluent_ip_filter":                           ipFilterDataSource(),
+				"confluent_ip_group":                            ipGroupDataSource(),
+				"confluent_kafka_cluster":                       kafkaDataSource(),
+				"confluent_kafka_clusters":                      kafkaClustersDataSource(),
+				"confluent_kafka_topic":                         kafkaTopicDataSource(),
+				"confluent_environment":                         environmentDataSource(),
+				"confluent_environments":                        environmentsDataSource(),
+				"confluent_group_mapping":                       groupMappingDataSource(),
+				"confluent_ksql_cluster":                        ksqlClusterDataSource(),
+				"confluent_flink_artifact":                      flinkArtifactDataSource(),
+				"confluent_flink_compute_pool":                  computePoolDataSource(),
+				"confluent_flink_compute_pool_config":           flinkComputePoolConfigDataSource(),
+				"confluent_flink_connection":                    flinkConnectionDataSource(),
+				"confluent_flink_materialized_table":            flinkMaterializedTableDataSource(),
+				"confluent_flink_region":                        flinkRegionDataSource(),
+				"confluent_identity_pool":                       identityPoolDataSource(),
+				"confluent_identity_provider":                   identityProviderDataSource(),
+				"confluent_ip_addresses":                        ipAddressesDataSource(),
+				"confluent_kafka_client_quota":                  kafkaClientQuotaDataSource(),
+				"confluent_network":                             networkDataSource(),
+				"confluent_access_point":                        accessPointDataSource(),
+				"confluent_endpoint":                            endpointDataSource(),
+				"confluent_dns_record":                          dnsRecordDataSource(),
+				"confluent_gateway":                             gatewayDataSource(),
+				"confluent_gateways":                            gatewaysDataSource(),
+				"confluent_organization":                        organizationDataSource(),
+				"confluent_peering":                             peeringDataSource(),
+				"confluent_transit_gateway_attachment":          transitGatewayAttachmentDataSource(),
+				"confluent_private_link_access":                 privateLinkAccessDataSource(),
+				"confluent_private_link_attachment":             privateLinkAttachmentDataSource(),
+				"confluent_private_link_attachment_connection":  privateLinkAttachmentConnectionDataSource(),
+				"confluent_provider_integration":                providerIntegrationDataSource(),
+				"confluent_provider_integration_setup":          providerIntegrationSetupDataSource(),
+				"confluent_provider_integration_authorization":  providerIntegrationAuthorizationDataSource(),
+				"confluent_role_binding":                        roleBindingDataSource(),
+				"confluent_schema":                              schemaDataSource(),
+				"confluent_schemas":                             schemasDataSource(),
+				"confluent_users":                               usersDataSource(),
+				"confluent_service_account":                     serviceAccountDataSource(),
+				"confluent_schema_registry_cluster":             schemaRegistryClusterDataSource(),
+				"confluent_schema_registry_clusters":            schemaRegistryClustersDataSource(),
+				"confluent_subject_mode":                        subjectModeDataSource(),
+				"confluent_subject_config":                      subjectConfigDataSource(),
+				"confluent_schema_registry_cluster_config":      schemaRegistryClusterConfigDataSource(),
+				"confluent_schema_registry_cluster_mode":        schemaRegistryClusterModeDataSource(),
+				"confluent_user":                                userDataSource(),
+				"confluent_invitation":                          invitationDataSource(),
+				"confluent_byok_key":                            byokKeyDataSource(),
+				"confluent_network_link_endpoint":               networkLinkEndpointDataSource(),
+				"confluent_network_link_service":                networkLinkServiceDataSource(),
+				"confluent_tableflow_topic":                     tableflowTopicDataSource(),
+				"confluent_tag":                                 tagDataSource(),
+				"confluent_tag_binding":                         tagBindingDataSource(),
+				"confluent_business_metadata":                   businessMetadataDataSource(),
+				"confluent_business_metadata_binding":           businessMetadataBindingDataSource(),
+				"confluent_dns_forwarder":                       dnsForwarderDataSource(),
+				"confluent_plugin":                              pluginDataSource(),
+				"confluent_rtce_topic":                          rtceTopicDataSource(),
+				"confluent_schema_registry_kek":                 schemaRegistryKekDataSource(),
+				"confluent_schema_registry_dek":                 schemaRegistryDekDataSource(),
+				"confluent_switchover_pair":                     switchoverPairDataSource(),
+				"confluent_switchover_pairs":                    switchoverPairsDataSource(),
+				"confluent_switchover_endpoint":                 switchoverEndpointDataSource(),
+				"confluent_switchover_endpoints":                switchoverEndpointsDataSource(),
+				"confluent_notifications_integration":           integrationDataSource(),
+				"confluent_notification_type":                   notificationTypeDataSource(),
+				"confluent_notifications_resource_preference":   resourcePreferenceDataSource(),
+				"confluent_notifications_resource_subscription": resourceSubscriptionDataSource(),
+				"confluent_notifications_subscription":          subscriptionDataSource(),
 				// cli-tfgen:tf-datasources
 			},
 			ResourcesMap: map[string]*schema.Resource{
-				"confluent_catalog_integration":                catalogIntegrationResource(),
-				"confluent_api_key":                            apiKeyResource(),
-				"confluent_byok_key":                           byokKeyResource(),
-				"confluent_certificate_authority":              certificateAuthorityResource(),
-				"confluent_certificate_pool":                   certificatePoolResource(),
-				"confluent_cluster_link":                       clusterLinkResource(),
-				"confluent_connect_artifact":                   connectArtifactResource(),
-				"confluent_ip_group":                           ipGroupResource(),
-				"confluent_ip_filter":                          ipFilterResource(),
-				"confluent_kafka_cluster":                      kafkaResource(),
-				"confluent_kafka_cluster_config":               kafkaConfigResource(),
-				"confluent_environment":                        environmentResource(),
-				"confluent_identity_pool":                      identityPoolResource(),
-				"confluent_identity_provider":                  identityProviderResource(),
-				"confluent_group_mapping":                      groupMappingResource(),
-				"confluent_kafka_client_quota":                 kafkaClientQuotaResource(),
-				"confluent_ksql_cluster":                       ksqlResource(),
-				"confluent_flink_artifact":                     artifactResource(),
-				"confluent_flink_compute_pool":                 computePoolResource(),
-				"confluent_flink_compute_pool_config":          flinkComputePoolConfigResource(),
-				"confluent_flink_connection":                   flinkConnectionResource(),
-				"confluent_flink_materialized_table":           flinkMaterializedTableResource(),
-				"confluent_flink_statement":                    flinkStatementResource(),
-				"confluent_connector":                          connectorResource(),
-				"confluent_custom_connector_plugin":            customConnectorPluginResource(),
-				"confluent_custom_connector_plugin_version":    customConnectorPluginVersionResource(),
-				"confluent_service_account":                    serviceAccountResource(),
-				"confluent_kafka_topic":                        kafkaTopicResource(),
-				"confluent_kafka_mirror_topic":                 kafkaMirrorTopicResource(),
-				"confluent_kafka_acl":                          kafkaAclResource(),
-				"confluent_network":                            networkResource(),
-				"confluent_access_point":                       accessPointResource(),
-				"confluent_dns_forwarder":                      dnsForwarderResource(),
-				"confluent_dns_record":                         dnsRecordResource(),
-				"confluent_gateway":                            gatewayResource(),
-				"confluent_peering":                            peeringResource(),
-				"confluent_plugin":                             pluginResource(),
-				"confluent_private_link_access":                privateLinkAccessResource(),
-				"confluent_private_link_attachment":            privateLinkAttachmentResource(),
-				"confluent_private_link_attachment_connection": privateLinkAttachmentConnectionResource(),
-				"confluent_provider_integration":               providerIntegrationResource(),
-				"confluent_provider_integration_setup":         providerIntegrationSetupResource(),
-				"confluent_provider_integration_authorization": providerIntegrationAuthorizationResource(),
-				"confluent_role_binding":                       roleBindingResource(),
-				"confluent_schema":                             schemaResource(),
-				"confluent_schema_exporter":                    schemaExporterResource(),
-				"confluent_subject_mode":                       subjectModeResource(),
-				"confluent_subject_config":                     subjectConfigResource(),
-				"confluent_schema_registry_cluster_mode":       schemaRegistryClusterModeResource(),
-				"confluent_schema_registry_cluster_config":     schemaRegistryClusterConfigResource(),
-				"confluent_transit_gateway_attachment":         transitGatewayAttachmentResource(),
-				"confluent_invitation":                         invitationResource(),
-				"confluent_network_link_endpoint":              networkLinkEndpointResource(),
-				"confluent_network_link_service":               networkLinkServiceResource(),
-				"confluent_tf_importer":                        tfImporterResource(),
-				"confluent_tableflow_topic":                    tableflowTopicResource(),
-				"confluent_tag":                                tagResource(),
-				"confluent_tag_binding":                        tagBindingResource(),
-				"confluent_business_metadata":                  businessMetadataResource(),
-				"confluent_business_metadata_binding":          businessMetadataBindingResource(),
-				"confluent_schema_registry_kek":                schemaRegistryKekResource(),
-				"confluent_schema_registry_dek":                schemaRegistryDekResource(),
-				"confluent_catalog_entity_attributes":          catalogEntityAttributesResource(),
-				"confluent_rtce_topic":                         rtceTopic(),
+				"confluent_catalog_integration":                 catalogIntegrationResource(),
+				"confluent_api_key":                             apiKeyResource(),
+				"confluent_byok_key":                            byokKeyResource(),
+				"confluent_certificate_authority":               certificateAuthorityResource(),
+				"confluent_certificate_pool":                    certificatePoolResource(),
+				"confluent_cluster_link":                        clusterLinkResource(),
+				"confluent_connect_artifact":                    connectArtifactResource(),
+				"confluent_ip_group":                            ipGroupResource(),
+				"confluent_ip_filter":                           ipFilterResource(),
+				"confluent_kafka_cluster":                       kafkaResource(),
+				"confluent_kafka_cluster_config":                kafkaConfigResource(),
+				"confluent_environment":                         environmentResource(),
+				"confluent_identity_pool":                       identityPoolResource(),
+				"confluent_identity_provider":                   identityProviderResource(),
+				"confluent_group_mapping":                       groupMappingResource(),
+				"confluent_kafka_client_quota":                  kafkaClientQuotaResource(),
+				"confluent_ksql_cluster":                        ksqlClusterResource(),
+				"confluent_flink_artifact":                      artifactResource(),
+				"confluent_flink_compute_pool":                  computePoolResource(),
+				"confluent_flink_compute_pool_config":           flinkComputePoolConfigResource(),
+				"confluent_flink_connection":                    flinkConnectionResource(),
+				"confluent_flink_materialized_table":            flinkMaterializedTableResource(),
+				"confluent_flink_statement":                     flinkStatementResource(),
+				"confluent_connector":                           connectorResource(),
+				"confluent_custom_connector_plugin":             customConnectorPluginResource(),
+				"confluent_custom_connector_plugin_version":     customConnectorPluginVersionResource(),
+				"confluent_service_account":                     serviceAccountResource(),
+				"confluent_kafka_topic":                         kafkaTopicResource(),
+				"confluent_kafka_mirror_topic":                  kafkaMirrorTopicResource(),
+				"confluent_kafka_acl":                           kafkaAclResource(),
+				"confluent_network":                             networkResource(),
+				"confluent_access_point":                        accessPointResource(),
+				"confluent_dns_forwarder":                       dnsForwarderResource(),
+				"confluent_dns_record":                          dnsRecordResource(),
+				"confluent_gateway":                             gatewayResource(),
+				"confluent_peering":                             peeringResource(),
+				"confluent_plugin":                              pluginResource(),
+				"confluent_private_link_access":                 privateLinkAccessResource(),
+				"confluent_private_link_attachment":             privateLinkAttachmentResource(),
+				"confluent_private_link_attachment_connection":  privateLinkAttachmentConnectionResource(),
+				"confluent_provider_integration":                providerIntegrationResource(),
+				"confluent_provider_integration_setup":          providerIntegrationSetupResource(),
+				"confluent_provider_integration_authorization":  providerIntegrationAuthorizationResource(),
+				"confluent_role_binding":                        roleBindingResource(),
+				"confluent_schema":                              schemaResource(),
+				"confluent_schema_exporter":                     schemaExporterResource(),
+				"confluent_subject_mode":                        subjectModeResource(),
+				"confluent_subject_config":                      subjectConfigResource(),
+				"confluent_schema_registry_cluster_mode":        schemaRegistryClusterModeResource(),
+				"confluent_schema_registry_cluster_config":      schemaRegistryClusterConfigResource(),
+				"confluent_transit_gateway_attachment":          transitGatewayAttachmentResource(),
+				"confluent_invitation":                          invitationResource(),
+				"confluent_network_link_endpoint":               networkLinkEndpointResource(),
+				"confluent_network_link_service":                networkLinkServiceResource(),
+				"confluent_tf_importer":                         tfImporterResource(),
+				"confluent_tableflow_topic":                     tableflowTopicResource(),
+				"confluent_tag":                                 tagResource(),
+				"confluent_tag_binding":                         tagBindingResource(),
+				"confluent_business_metadata":                   businessMetadataResource(),
+				"confluent_business_metadata_binding":           businessMetadataBindingResource(),
+				"confluent_schema_registry_kek":                 schemaRegistryKekResource(),
+				"confluent_schema_registry_dek":                 schemaRegistryDekResource(),
+				"confluent_catalog_entity_attributes":           catalogEntityAttributesResource(),
+				"confluent_rtce_topic":                          rtceTopicResource(),
+				"confluent_switchover_pair":                     switchoverPairResource(),
+				"confluent_switchover_endpoint":                 switchoverEndpointResource(),
+				"confluent_notifications_integration":           integrationResource(),
+				"confluent_notifications_resource_preference":   resourcePreferenceResource(),
+				"confluent_notifications_resource_subscription": resourceSubscriptionResource(),
+				"confluent_notifications_subscription":          subscriptionResource(),
 				// cli-tfgen:tf-resources
 			},
 		}
+
+		// Wrap every managed resource's CRUD and import entry points with
+		// telemetry, once ResourcesMap is complete. terraformVersion is read
+		// lazily because Core sets it during ConfigureProvider, after this point.
+		// The reporter is publishedTelemetryReporter, which forwards to whatever
+		// configuration publishes and drops until then or when reporting is off.
+		wrapResourcesMapForTelemetry(provider.ResourcesMap, telemetryWrapConfig{
+			reporter:         publishedTelemetryReporter{},
+			providerVersion:  version,
+			terraformVersion: func() string { return provider.TerraformVersion },
+			reportHosts:      publishedTelemetryHostPolicy,
+		})
 
 		provider.ConfigureContextFunc = func(ctx context.Context, d *schema.ResourceData) (interface{}, diag.Diagnostics) {
 			return providerConfigure(ctx, d, provider, version, userAgent)
@@ -593,10 +626,12 @@ func providerConfigure(ctx context.Context, d *schema.ResourceData, p *schema.Pr
 	providerIntegrationV1Cfg := providerintegrationv1.NewConfiguration()
 	providerIntegrationV2Cfg := providerintegrationv2.NewConfiguration()
 	kafkaQuotasV1Cfg := kafkaquotasv1.NewConfiguration()
+	notificationsV1Cfg := notificationsv1.NewConfiguration()
 	rtceV1Cfg := rtcev1.NewConfiguration()
 	srcmV3Cfg := srcmv3.NewConfiguration()
 	ssoV2Cfg := ssov2.NewConfiguration()
 	stsV1Cfg := stsv1.NewConfiguration()
+	switchoverV1Cfg := switchoverv1.NewConfiguration()
 	// cli-tfgen:tf-client-cfg
 
 	apiKeysV2Cfg.Servers[0].URL = endpoint
@@ -626,10 +661,12 @@ func providerConfigure(ctx context.Context, d *schema.ResourceData, p *schema.Pr
 	providerIntegrationV1Cfg.Servers[0].URL = endpoint
 	providerIntegrationV2Cfg.Servers[0].URL = endpoint
 	kafkaQuotasV1Cfg.Servers[0].URL = endpoint
+	notificationsV1Cfg.Servers[0].URL = endpoint
 	rtceV1Cfg.Servers[0].URL = endpoint
 	srcmV3Cfg.Servers[0].URL = endpoint
 	ssoV2Cfg.Servers[0].URL = endpoint
 	stsV1Cfg.Servers[0].URL = endpoint
+	switchoverV1Cfg.Servers[0].URL = endpoint
 	// cli-tfgen:tf-client-endpoint
 
 	apiKeysV2Cfg.UserAgent = userAgent
@@ -660,10 +697,12 @@ func providerConfigure(ctx context.Context, d *schema.ResourceData, p *schema.Pr
 	providerIntegrationV1Cfg.UserAgent = userAgent
 	providerIntegrationV2Cfg.UserAgent = userAgent
 	kafkaQuotasV1Cfg.UserAgent = userAgent
+	notificationsV1Cfg.UserAgent = userAgent
 	rtceV1Cfg.UserAgent = userAgent
 	srcmV3Cfg.UserAgent = userAgent
 	ssoV2Cfg.UserAgent = userAgent
 	stsV1Cfg.UserAgent = userAgent
+	switchoverV1Cfg.UserAgent = userAgent
 	// cli-tfgen:tf-client-useragent
 
 	var catalogRestClientFactory *CatalogRestClientFactory
@@ -678,7 +717,7 @@ func providerConfigure(ctx context.Context, d *schema.ResourceData, p *schema.Pr
 	schemaRegistryRestClientFactory = &SchemaRegistryRestClientFactory{ctx: ctx, userAgent: userAgent, maxRetries: &maxRetries}
 	tableflowRestClientFactory = &TableflowRestClientFactory{ctx: ctx, userAgent: userAgent, maxRetries: &maxRetries, endpoint: endpoint}
 
-	apiKeysV2Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
+	apiKeysV2Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetriesWithFloor(maxRetries, rateLimitedAPIMaxRetriesFloor))).CreateRetryableClient()
 	byokV1Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
 	certificateAuthorityV2Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
 	dataCatalogV1Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
@@ -686,14 +725,14 @@ func providerConfigure(ctx context.Context, d *schema.ResourceData, p *schema.Pr
 	ccpmV1Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
 	camV1Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
 	cmkV2Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
-	connectV1Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
+	connectV1Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetriesWithFloor(maxRetries, rateLimitedAPIMaxRetriesFloor))).CreateRetryableClient()
 	flinkArtifactV1Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
 	flinkV2Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
-	iamV2Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
+	iamV2Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetriesWithFloor(maxRetries, rateLimitedAPIMaxRetriesFloor))).CreateRetryableClient()
 	iamIpFilteringV2Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
 	iamV1Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
 	ksqlV2Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
-	mdsV2Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
+	mdsV2Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetriesWithFloor(maxRetries, rateLimitedAPIMaxRetriesFloor))).CreateRetryableClient()
 	networkingV1Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
 	networkingGatewayV1Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
 	networkingIpV1Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
@@ -701,15 +740,17 @@ func providerConfigure(ctx context.Context, d *schema.ResourceData, p *schema.Pr
 	networkingDnsforwarderV1Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
 	endpointV1Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
 	identityProviderV2Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
-	orgV2Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
+	orgV2Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetriesWithFloor(maxRetries, orgMaxRetriesFloor))).CreateRetryableClient()
 	providerIntegrationV1Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
 	providerIntegrationV2Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
 	kafkaQuotasV1Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
 	networkingAccessPointV1Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
+	notificationsV1Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
 	rtceV1Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
 	srcmV3Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
 	ssoV2Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
 	stsV1Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
+	switchoverV1Cfg.HTTPClient = NewRetryableClientFactory(ctx, WithMaxRetries(maxRetries)).CreateRetryableClient()
 	// cli-tfgen:tf-client-httpclient
 
 	secureTokenServiceClient := stsv1.NewAPIClient(stsV1Cfg)
@@ -786,9 +827,11 @@ func providerConfigure(ctx context.Context, d *schema.ResourceData, p *schema.Pr
 		tableflowRestClientFactory:      tableflowRestClientFactory,
 		mdsV2Client:                     mdsv2.NewAPIClient(mdsV2Cfg),
 		kafkaQuotasV1Client:             kafkaquotasv1.NewAPIClient(kafkaQuotasV1Cfg),
+		notificationsV1Client:           notificationsv1.NewAPIClient(notificationsV1Cfg),
 		rtceV1Client:                    rtcev1.NewAPIClient(rtceV1Cfg),
 		ssoV2Client:                     ssov2.NewAPIClient(ssoV2Cfg),
 		stsV1Client:                     secureTokenServiceClient,
+		switchoverV1Client:              switchoverv1.NewAPIClient(switchoverV1Cfg),
 		// cli-tfgen:tf-client-literal
 		userAgent:                  userAgent,
 		catalogRestEndpoint:        catalogRestEndpoint,
@@ -825,6 +868,9 @@ func providerConfigure(ctx context.Context, d *schema.ResourceData, p *schema.Pr
 		isLiveProductionTestMode:     liveProductionTestMode,
 		isOAuthEnabled:               oauthEnabled,
 	}
+
+	// Publish this process's telemetry decision, once, for the resource wrappers to read.
+	publishTelemetryRuntime(ctx, endpoint, userAgent, cloudApiKey, cloudApiSecret, externalOAuthToken, stsOAuthToken, telemetryDisabledForTestMode(acceptanceTestMode, liveProductionTestMode))
 
 	return &client, nil
 }
