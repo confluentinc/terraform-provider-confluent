@@ -325,9 +325,10 @@ func rateLimitBackoff(minWait, maxWait time.Duration, attemptNum int, resp *http
 // customErrorHandler runs when a request stops retrying. If the request was retried, its error reads
 // `Get "https://...": request failed after N attempts: ` followed by the response's status or the request's error.
 func customErrorHandler(resp *http.Response, err error, numTries int) (*http.Response, error) {
-	if err == nil {
-		// Return the 429 or 5xx response, not an error, so the SDK builds the error with the API's detail.
-		if resp != nil && resp.Request != nil && numTries > 1 {
+	// When retries run out and the last attempt got a response (429/5xx) with no error (e.g. timeout),
+	// return the response and let the SDK build the error with the API's detail.
+	if err == nil && resp != nil {
+		if resp.Request != nil && numTries > 1 {
 			// Name the request's method and URL as net/http does in its errors: `Get "https://..."`.
 			method := resp.Request.Method
 			if method == "" {
