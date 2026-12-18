@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -243,5 +244,93 @@ func TestCreateRetryableClientBacksOffByFactorOnServerErrors(t *testing.T) {
 	// 1s + 1.6s + 2.56s = 5.16s with the 1.6x factor, plus up to 20% (6.19s); DefaultBackoff's 2x would take at least 7s.
 	if elapsed < 5100*time.Millisecond || elapsed >= 6900*time.Millisecond {
 		t.Errorf("expected 5.16-6.19s of backoff across three 500s, waited %v", elapsed)
+	}
+}
+
+func TestRetryPolicyStopsWhenRetryAfterIsTooLongToWaitFor(t *testing.T) {
+	fiveMinutesLeft, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	maxWait := int(retryAfterWaitMax.Seconds())
+
+	cases := []struct {
+		name string
+		ctx  context.Context
+		resp *http.Response
+		want bool
+	}{
+		{"429 with Retry-After: 1", context.Background(), responseWithRetryAfter(http.StatusTooManyRequests, "1"), true},
+		{"429 with Retry-After: 60", context.Background(), responseWithRetryAfter(http.StatusTooManyRequests, "60"), true},
+		{"429 with Retry-After at retryAfterWaitMax", context.Background(), responseWithRetryAfter(http.StatusTooManyRequests, strconv.Itoa(maxWait)), true},
+		{"429 with Retry-After above retryAfterWaitMax", context.Background(), responseWithRetryAfter(http.StatusTooManyRequests, strconv.Itoa(maxWait+1)), false},
+		{"503 with Retry-After: 3600", context.Background(), responseWithRetryAfter(http.StatusServiceUnavailable, "3600"), false},
+		{"429 without Retry-After", context.Background(), responseWithRetryAfter(http.StatusTooManyRequests, ""), true},
+		{"500 is left to DefaultRetryPolicy", context.Background(), responseWithRetryAfter(http.StatusInternalServerError, ""), true},
+		{"501 is left to DefaultRetryPolicy", context.Background(), responseWithRetryAfter(http.StatusNotImplemented, ""), false},
+		{"Retry-After longer than the time left", fiveMinutesLeft, responseWithRetryAfter(http.StatusTooManyRequests, "480"), false},
+		{"Retry-After shorter than the time left", fiveMinutesLeft, responseWithRetryAfter(http.StatusTooManyRequests, "240"), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := retryPolicy(tc.ctx, tc.resp, nil); got != tc.want || err != nil {
+				t.Errorf("got (%t, %v), want (%t, nil)", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// A 429 that asks to wait longer than retryAfterWaitMax, or than the time left before the request's deadline, is
+// returned at once, without a retry, instead of being waited for.
+func TestCreateRetryableClientReturnsA429WithALongRetryAfterAtOnce(t *testing.T) {
+	cases := []struct {
+		name       string
+		retryAfter string
+		timeout    time.Duration // 0 means no deadline
+	}{
+		{"longer than retryAfterWaitMax, without a deadline", "3600", 0},
+		{"longer than the time left before the deadline", "60", 5 * time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				atomic.AddInt32(&requests, 1)
+				w.Header().Set("Retry-After", tc.retryAfter)
+				w.WriteHeader(http.StatusTooManyRequests)
+			}))
+			defer server.Close()
+
+			ctx := context.Background()
+			if tc.timeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tc.timeout)
+				defer cancel()
+			}
+			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
+			client := NewRetryableClientFactory(context.Background(), WithMaxRetries(2)).CreateRetryableClient()
+
+			var resp *http.Response
+			var err error
+			done := make(chan struct{})
+			go func() {
+				resp, err = client.Do(req)
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("expected the 429 at once, but the client is still waiting")
+			}
+
+			if err != nil {
+				t.Fatalf("expected the 429 response, got error %v", err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusTooManyRequests {
+				t.Errorf("expected status 429, got %d", resp.StatusCode)
+			}
+			if got := atomic.LoadInt32(&requests); got != 1 {
+				t.Errorf("expected 1 request (no retry), got %d", got)
+			}
+		})
 	}
 }

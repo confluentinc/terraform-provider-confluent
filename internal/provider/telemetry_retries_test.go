@@ -149,8 +149,11 @@ func TestRetryTelemetryContextEndedDuringBackoffIsNotExhausted(t *testing.T) {
 	defer server.Close()
 
 	ctx, retries := withAPIRetries(context.Background())
-	ctx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	// Cancel the context instead of giving it a deadline, because retryPolicy doesn't wait for a Retry-After longer
+	// than the time left.
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	time.AfterFunc(200*time.Millisecond, cancel)
 	sendWithRetries(t, ctx, 4, server, "/connect/v1/environments")
 
 	if got := usageFor(retries); got.RetriesExhausted || got.RetryCount != 0 {
