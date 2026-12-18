@@ -230,7 +230,7 @@ func (f RetryableClientFactory) CreateRetryableClient() *http.Client {
 	// retryWaitMax = math.Pow(retryExponentialBackoffFactor, float64(attemptNum)) * float64(retryWaitMin)
 	// defaultRetryWaitMin = 1 * time.Second
 	// defaultRetryWaitMax = 30 * time.Second
-	// A Retry-After longer than retryAfterWaitMax, or longer than the time before timeout, is returned without a retry (retryPolicy)
+	// A Retry-After longer than retryAfterWaitMax, or longer than the time before timeout, is returned without a retry (providerRetryPolicy)
 
 	retryClient := retryablehttp.NewClient()
 	logger := retryClientLogger{f.ctx}
@@ -240,8 +240,8 @@ func (f RetryableClientFactory) CreateRetryableClient() *http.Client {
 	}
 
 	retryClient.ErrorHandler = customErrorHandler
-	// Note each attempt's outcome for client analytics; the decision is retryPolicy's.
-	retryClient.CheckRetry = recordingRetryPolicy(retryPolicy)
+	// Note each attempt's outcome for client analytics; the decision is providerRetryPolicy's.
+	retryClient.CheckRetry = recordingRetryPolicy(providerRetryPolicy)
 	retryClient.Backoff = rateLimitBackoff
 
 	// Create a logger for retryablehttp
@@ -288,8 +288,8 @@ func parseRetryAfter(resp *http.Response) (time.Duration, bool) {
 	return retryAfter, retryAfter >= 0
 }
 
-// retryPolicy decides whether to retry a request. It wraps DefaultRetryPolicy, with extra rules for Retry-after.
-func retryPolicy(ctx context.Context, resp *http.Response, err error) (bool, error) {
+// providerRetryPolicy decides whether to retry a request. It wraps DefaultRetryPolicy, with extra rules for Retry-after.
+func providerRetryPolicy(ctx context.Context, resp *http.Response, err error) (bool, error) {
 	retry, checkErr := retryablehttp.DefaultRetryPolicy(ctx, resp, err)
 	retryAfter, ok := parseRetryAfter(resp)
 	if !retry || checkErr != nil || !ok {

@@ -271,7 +271,7 @@ func TestRetryPolicyStopsWhenRetryAfterIsTooLongToWaitFor(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got, err := retryPolicy(tc.ctx, tc.resp, nil); got != tc.want || err != nil {
+			if got, err := providerRetryPolicy(tc.ctx, tc.resp, nil); got != tc.want || err != nil {
 				t.Errorf("got (%t, %v), want (%t, nil)", got, err, tc.want)
 			}
 		})
