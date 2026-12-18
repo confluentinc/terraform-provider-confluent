@@ -257,6 +257,10 @@ func TestWrapperReportsRetryTelemetry(t *testing.T) {
 			return diag.FromErr(err)
 		}
 		resp.Body.Close()
+		// Treat the final 429 as an error, because the client returns it as a response and there's no SDK here to convert it.
+		if resp.StatusCode >= 300 {
+			return diag.Errorf("%s", resp.Status)
+		}
 		return nil
 	}
 	wrapResourcesMapForTelemetry(map[string]*schema.Resource{"confluent_connector": r}, testWrapConfig(rec))

@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -931,6 +932,12 @@ func createDescriptiveError(err error, resp ...*http.Response) error {
 			}
 		}
 	}
+	// Read the details for 429 and 5xx errors.
+	if apiErr, ok := err.(interface{ Body() []byte }); ok && errorMessage == err.Error() {
+		if detail := apiErrorDetail(apiErr.Body()); detail != "" {
+			errorMessage = fmt.Sprintf("%s: %s", errorMessage, detail)
+		}
+	}
 
 	// If a *http.Response was provided, and we could not parse Error object,
 	// read its *http.Response body to provide a more descriptive error message to avoid
@@ -961,7 +968,36 @@ func createDescriptiveError(err error, resp ...*http.Response) error {
 		}
 	}
 
+	if isRateLimitedError(err, resp...) {
+		errorMessage = strings.TrimSuffix(errorMessage, ".") + ". " + rateLimitedErrorHint
+	}
 	return errors.New(errorMessage)
+}
+
+// apiErrorDetail returns the error detail or message for most API error body, or "" for any other.
+func apiErrorDetail(body []byte) string {
+	var parsed struct {
+		Errors []struct {
+			Detail string `json:"detail"`
+		} `json:"errors"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(body, &parsed) != nil {
+		return ""
+	}
+	if len(parsed.Errors) > 0 && strings.TrimSpace(parsed.Errors[0].Detail) != "" {
+		return strings.TrimSpace(parsed.Errors[0].Detail)
+	}
+	return strings.TrimSpace(parsed.Message)
+}
+
+// isRateLimitedError reports whether err is a 429 error.
+func isRateLimitedError(err error, resp ...*http.Response) bool {
+	if len(resp) > 0 && resp[0] != nil {
+		return resp[0].StatusCode == http.StatusTooManyRequests
+	}
+	_, isAPIError := err.(GenericOpenAPIError)
+	return isAPIError && strings.HasSuffix(err.Error(), "429 Too Many Requests")
 }
 
 // Reports whether the response has http.StatusForbidden status due to an invalid Cloud API Key vs other reasons
