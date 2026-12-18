@@ -6,8 +6,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
+
+	orgv2 "github.com/confluentinc/ccloud-sdk-go-v2/org/v2"
 )
 
 // newMockResponse builds an *http.Response with the given status code, a no-op
@@ -17,6 +24,7 @@ func newMockResponse(statusCode int) *http.Response {
 	req, _ := http.NewRequest(http.MethodGet, "https://example.com/test", nil)
 	return &http.Response{
 		StatusCode: statusCode,
+		Status:     strings.TrimSpace(fmt.Sprintf("%d %s", statusCode, http.StatusText(statusCode))),
 		Body:       io.NopCloser(strings.NewReader("")),
 		Request:    req,
 	}
@@ -36,87 +44,89 @@ func TestCustomErrorHandler(t *testing.T) {
 		errContains string
 		wantNilResp bool
 		wantStatus  int // expected StatusCode on returned resp (ignored when wantNilResp)
+		// expected Status text on returned resp, when set
+		statusAfter string
 	}{
 		{
-			name:        "429 Too Many Requests returns error",
+			name:        "429 Too Many Requests is returned with the attempt count",
 			resp:        newMockResponse(429),
 			inputErr:    nil,
 			retries:     3,
-			wantErr:     true,
-			errContains: "received HTTP 429 Too Many Requests",
+			wantErr:     false,
 			wantStatus:  429,
+			statusAfter: `Get "https://example.com/test": request failed after 3 attempts: 429 Too Many Requests`,
 		},
 		{
-			name:        "500 Internal Server Error returns error",
+			name:        "500 Internal Server Error is returned with the attempt count",
 			resp:        newMockResponse(500),
 			inputErr:    nil,
 			retries:     2,
-			wantErr:     true,
-			errContains: "received HTTP 500 Internal Server Error",
+			wantErr:     false,
 			wantStatus:  500,
+			statusAfter: `Get "https://example.com/test": request failed after 2 attempts: 500 Internal Server Error`,
 		},
 		{
-			name:        "501 Not Implemented returns error",
+			name:        "501 Not Implemented after one attempt is returned as is",
 			resp:        newMockResponse(501),
 			inputErr:    nil,
 			retries:     1,
-			wantErr:     true,
-			errContains: "received HTTP 501 Not Implemented",
+			wantErr:     false,
 			wantStatus:  501,
+			statusAfter: "501 Not Implemented",
 		},
 		{
-			name:        "502 Bad Gateway returns error",
+			name:        "502 Bad Gateway is returned as is",
 			resp:        newMockResponse(502),
 			inputErr:    nil,
 			retries:     0,
-			wantErr:     true,
-			errContains: "received HTTP 502 Bad Gateway",
+			wantErr:     false,
 			wantStatus:  502,
+			statusAfter: "502 Bad Gateway",
 		},
 		{
-			name:        "503 Service Unavailable returns error",
+			name:        "503 Service Unavailable is returned with the attempt count",
 			resp:        newMockResponse(503),
 			inputErr:    nil,
 			retries:     4,
-			wantErr:     true,
-			errContains: "received HTTP 503 Service Unavailable",
+			wantErr:     false,
 			wantStatus:  503,
+			statusAfter: `Get "https://example.com/test": request failed after 4 attempts: 503 Service Unavailable`,
 		},
 		{
-			name:        "504 Gateway Timeout returns error",
+			name:        "504 Gateway Timeout after one attempt is returned as is",
 			resp:        newMockResponse(504),
 			inputErr:    nil,
 			retries:     1,
-			wantErr:     true,
-			errContains: "received HTTP 504 Gateway Timeout",
+			wantErr:     false,
 			wantStatus:  504,
+			statusAfter: "504 Gateway Timeout",
 		},
 		{
-			name:        "505 HTTP Version Not Supported returns error",
+			name:        "505 HTTP Version Not Supported after one attempt is returned as is",
 			resp:        newMockResponse(505),
 			inputErr:    nil,
 			retries:     1,
-			wantErr:     true,
-			errContains: "received HTTP 505 HTTP Version Not Supported",
+			wantErr:     false,
 			wantStatus:  505,
+			statusAfter: "505 HTTP Version Not Supported",
 		},
 		{
-			name:        "506 returns generic 5xx error",
+			name:        "506 after one attempt is returned as is",
 			resp:        newMockResponse(506),
 			inputErr:    nil,
 			retries:     1,
-			wantErr:     true,
-			errContains: "received HTTP 5xx error",
+			wantErr:     false,
 			wantStatus:  506,
+			statusAfter: "506 Variant Also Negotiates",
 		},
 		{
-			name:        "599 returns generic 5xx error",
+			name:        "599 after one attempt is returned as is",
 			resp:        newMockResponse(599),
 			inputErr:    nil,
 			retries:     1,
-			wantErr:     true,
-			errContains: "received HTTP 5xx error",
+			wantErr:     false,
 			wantStatus:  599,
+			statusAfter: "599",
 		},
 		{
 			name:       "200 OK passes through without error",
@@ -151,12 +161,30 @@ func TestCustomErrorHandler(t *testing.T) {
 			wantStatus: 400,
 		},
 		{
-			name:        "nil response returns nil resp and original error",
+			name:        "nil response returns nil resp and the error with the attempt count",
 			resp:        nil,
 			inputErr:    errors.New("connection refused"),
 			retries:     2,
 			wantErr:     true,
-			errContains: "connection refused",
+			errContains: "request failed after 2 attempts: connection refused",
+			wantNilResp: true,
+		},
+		{
+			name:        "nil response after one attempt returns the original error",
+			resp:        nil,
+			inputErr:    errors.New("x509: certificate signed by unknown authority"),
+			retries:     1,
+			wantErr:     true,
+			errContains: "x509: certificate signed by unknown authority",
+			wantNilResp: true,
+		},
+		{
+			name:        "nil response drops the inner client's duplicate method and URL",
+			resp:        nil,
+			inputErr:    &url.Error{Op: "Get", URL: "https://example.com/test", Err: errors.New("connection refused")},
+			retries:     7,
+			wantErr:     true,
+			errContains: "request failed after 7 attempts: connection refused",
 			wantNilResp: true,
 		},
 		{
@@ -168,40 +196,22 @@ func TestCustomErrorHandler(t *testing.T) {
 			wantNilResp: true,
 		},
 		{
-			name:        "429 with existing error includes original error text",
+			name:        "429 with existing error returns nil resp and the error with the attempt count",
 			resp:        newMockResponse(429),
 			inputErr:    errors.New("upstream timeout"),
 			retries:     5,
 			wantErr:     true,
-			errContains: "upstream timeout",
-			wantStatus:  429,
+			errContains: "request failed after 5 attempts: upstream timeout",
+			wantNilResp: true,
 		},
 		{
-			name:        "500 error message includes retry count",
+			name:        "500 status text includes the attempt count",
 			resp:        newMockResponse(500),
 			inputErr:    nil,
 			retries:     7,
-			wantErr:     true,
-			errContains: "Retries: 7",
+			wantErr:     false,
 			wantStatus:  500,
-		},
-		{
-			name:        "500 error message includes URL",
-			resp:        newMockResponse(500),
-			inputErr:    nil,
-			retries:     1,
-			wantErr:     true,
-			errContains: "https://example.com/test",
-			wantStatus:  500,
-		},
-		{
-			name:        "500 error message includes HTTP method",
-			resp:        newMockResponse(500),
-			inputErr:    nil,
-			retries:     1,
-			wantErr:     true,
-			errContains: "GET",
-			wantStatus:  500,
+			statusAfter: `Get "https://example.com/test": request failed after 7 attempts: 500 Internal Server Error`,
 		},
 	}
 
@@ -219,6 +229,9 @@ func TestCustomErrorHandler(t *testing.T) {
 				}
 				if gotResp.StatusCode != tt.wantStatus {
 					t.Errorf("expected status %d, got %d", tt.wantStatus, gotResp.StatusCode)
+				}
+				if tt.statusAfter != "" && gotResp.Status != tt.statusAfter {
+					t.Errorf("expected status text %q, got %q", tt.statusAfter, gotResp.Status)
 				}
 			}
 
@@ -239,55 +252,32 @@ func TestCustomErrorHandler(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// customErrorHandlerCode
+// customErrorHandler with a response and an error
 // ---------------------------------------------------------------------------
 
-func TestCustomErrorHandlerCode(t *testing.T) {
-	tests := []struct {
-		name     string
-		inputErr error
-		retries  int
-		text     string
-		wantErr  string
-	}{
-		{
-			name:     "nil err produces message without wrapped error",
-			inputErr: nil,
-			retries:  3,
-			text:     "received HTTP 500 Internal Server Error",
-			wantErr:  "received HTTP 500 Internal Server Error: (URL: https://example.com/test, Method: GET, Retries: 3)",
-		},
-		{
-			name:     "non-nil err is included in message",
-			inputErr: errors.New("something broke"),
-			retries:  2,
-			text:     "received HTTP 429 Too Many Requests",
-			wantErr:  "received HTTP 429 Too Many Requests: something broke (URL: https://example.com/test, Method: GET, Retries: 2)",
-		},
-		{
-			name:     "zero retries",
-			inputErr: nil,
-			retries:  0,
-			text:     "received HTTP 502 Bad Gateway",
-			wantErr:  "received HTTP 502 Bad Gateway: (URL: https://example.com/test, Method: GET, Retries: 0)",
-		},
+// closeTracker is a response body that records whether it was closed.
+type closeTracker struct {
+	io.Reader
+	closed bool
+}
+
+func (c *closeTracker) Close() error {
+	c.closed = true
+	return nil
+}
+
+func TestCustomErrorHandlerClosesAResponseThatComesWithAnError(t *testing.T) {
+	// e.g. the operation's timeout ended the retries after a 429: net/http would drop the response unclosed.
+	body := &closeTracker{Reader: strings.NewReader("")}
+	resp := newMockResponse(429)
+	resp.Body = body
+
+	_, gotErr := customErrorHandler(resp, context.DeadlineExceeded, 5)
+	if !errors.Is(gotErr, context.DeadlineExceeded) {
+		t.Errorf("expected the error to wrap context.DeadlineExceeded, got %v", gotErr)
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			resp := newMockResponse(500)
-			gotResp, gotErr := customErrorHandlerCode(resp, tt.inputErr, tt.retries, tt.text)
-
-			if gotResp != resp {
-				t.Error("expected the same response object to be returned")
-			}
-			if gotErr == nil {
-				t.Fatal("expected an error, got nil")
-			}
-			if gotErr.Error() != tt.wantErr {
-				t.Errorf("error mismatch:\n  want: %s\n  got:  %s", tt.wantErr, gotErr.Error())
-			}
-		})
+	if !body.closed {
+		t.Error("expected the response body to be closed")
 	}
 }
 
@@ -468,20 +458,13 @@ func TestCustomErrorHandlerWithPostMethod(t *testing.T) {
 		Request:    req,
 	}
 
-	_, gotErr := customErrorHandler(resp, nil, 4)
-	if gotErr == nil {
-		t.Fatal("expected error, got nil")
+	resp.Status = "503 Service Unavailable"
+	gotResp, gotErr := customErrorHandler(resp, nil, 4)
+	if gotErr != nil {
+		t.Fatalf("expected no error, got %v", gotErr)
 	}
-
-	errMsg := gotErr.Error()
-	if !strings.Contains(errMsg, "POST") {
-		t.Errorf("expected error to contain method POST, got %q", errMsg)
-	}
-	if !strings.Contains(errMsg, "https://api.confluent.cloud/resource") {
-		t.Errorf("expected error to contain URL, got %q", errMsg)
-	}
-	if !strings.Contains(errMsg, "Retries: 4") {
-		t.Errorf("expected error to contain retry count, got %q", errMsg)
+	if gotResp != resp || gotResp.Status != `Post "https://api.confluent.cloud/resource": request failed after 4 attempts: 503 Service Unavailable` {
+		t.Errorf("expected the response named with the method, URL and attempt count, got %q", gotResp.Status)
 	}
 }
 
@@ -501,5 +484,83 @@ func TestCustomErrorHandlerStatusCode600(t *testing.T) {
 	}
 	if gotResp.StatusCode != 600 {
 		t.Errorf("expected status 600, got %d", gotResp.StatusCode)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Errors after the last retry, through the retryable client, the SDK and createDescriptiveError
+// ---------------------------------------------------------------------------
+
+// orgClientWithFastRetries is a helper Org API client on the provider's retryable client, against url, with millisecond waits.
+func orgClientWithFastRetries(t *testing.T, url string, maxRetries int) *orgv2.APIClient {
+	t.Helper()
+	cfg := orgv2.NewConfiguration()
+	cfg.Servers = orgv2.ServerConfigurations{{URL: url}}
+	cfg.HTTPClient = NewRetryableClientFactory(context.Background(), WithMaxRetries(maxRetries)).CreateRetryableClient()
+	retryClient := retryClientOf(t, "Org", cfg.HTTPClient)
+	retryClient.RetryWaitMin, retryClient.RetryWaitMax = time.Millisecond, 2*time.Millisecond
+	return orgv2.NewAPIClient(cfg)
+}
+
+// A 429 after the last retry shows the request, the attempt count, the status, the API's detail and the rate-limit
+// hint, whether or not the caller passes the response to createDescriptiveError.
+func TestRateLimitedErrorShowsTheStatusRetriesAndAPIDetail(t *testing.T) {
+	var requests int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&requests, 1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"errors":[{"status":"429","detail":"Too many requests for this organization."}]}`)
+	}))
+	defer server.Close()
+
+	// The org v2 SDK doesn't parse a 429 body into its error model, so the detail comes from the raw body.
+	endpoint := server.URL + "/org/v2/environments/env-123"
+	want := fmt.Sprintf("Get %q: request failed after 3 attempts: 429 Too Many Requests: Too many requests for this organization. ", endpoint) + rateLimitedErrorHint
+	_, resp, err := orgClientWithFastRetries(t, server.URL, 2).EnvironmentsOrgV2Api.GetOrgV2Environment(context.Background(), "env-123").Execute()
+	if got := createDescriptiveError(err, resp); got == nil || got.Error() != want {
+		t.Errorf("with the response:\n  want: %s\n  got:  %v", want, got)
+	}
+	if got := atomic.LoadInt32(&requests); got != 3 {
+		t.Errorf("expected 3 requests (2 retries), got %d", got)
+	}
+	_, _, err = orgClientWithFastRetries(t, server.URL, 2).EnvironmentsOrgV2Api.GetOrgV2Environment(context.Background(), "env-123").Execute()
+	if got := createDescriptiveError(err); got == nil || got.Error() != want {
+		t.Errorf("without the response:\n  want: %s\n  got:  %v", want, got)
+	}
+}
+
+// A 503 after the last retry shows the request, the attempt count, the status and the API's detail.
+func TestServerErrorShowsTheStatusRetriesAndAPIDetail(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, `{"errors":[{"status":"503","detail":"The service is temporarily unavailable."}]}`)
+	}))
+	defer server.Close()
+
+	endpoint := server.URL + "/org/v2/environments/env-123"
+	want := fmt.Sprintf("Get %q: request failed after 3 attempts: 503 Service Unavailable: The service is temporarily unavailable.", endpoint)
+	_, resp, err := orgClientWithFastRetries(t, server.URL, 2).EnvironmentsOrgV2Api.GetOrgV2Environment(context.Background(), "env-123").Execute()
+	if got := createDescriptiveError(err, resp); got == nil || got.Error() != want {
+		t.Errorf("\n  want: %s\n  got:  %v", want, got)
+	}
+}
+
+// A refused connection after the last retry shows the request once and the attempt count, and still wraps ECONNREFUSED.
+func TestConnectionErrorShowsTheRetries(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	endpoint := server.URL + "/org/v2/environments/env-123"
+	serverURL := server.URL
+	server.Close() // nothing listens on the port any more, so every attempt is refused
+
+	_, _, err := orgClientWithFastRetries(t, serverURL, 2).EnvironmentsOrgV2Api.GetOrgV2Environment(context.Background(), "env-123").Execute()
+	// The method and URL appear once, before the attempt count.
+	wantPrefix := fmt.Sprintf("Get %q: request failed after 3 attempts: dial tcp ", endpoint)
+	if err == nil || !strings.HasPrefix(err.Error(), wantPrefix) {
+		t.Errorf("want the error to start with %q, got %v", wantPrefix, err)
+	}
+	if !errors.Is(err, syscall.ECONNREFUSED) {
+		t.Errorf("expected the error to wrap ECONNREFUSED, got %v", err)
 	}
 }
