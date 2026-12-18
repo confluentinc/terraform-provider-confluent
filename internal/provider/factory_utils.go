@@ -328,7 +328,13 @@ func customErrorHandler(resp *http.Response, err error, numTries int) (*http.Res
 	if err == nil {
 		// Return the 429 or 5xx response, not an error, so the SDK builds the error with the API's detail.
 		if resp != nil && resp.Request != nil && numTries > 1 {
-			resp.Status = fmt.Sprintf("%s: request failed after %d attempts: %s", methodAndURL(resp.Request), numTries, resp.Status)
+			// Name the request's method and URL as net/http does in its errors: `Get "https://..."`.
+			method := resp.Request.Method
+			if method == "" {
+				method = http.MethodGet
+			}
+			method = method[:1] + strings.ToLower(method[1:])
+			resp.Status = fmt.Sprintf("%s %q: request failed after %d attempts: %s", method, resp.Request.URL.Redacted(), numTries, resp.Status)
 		}
 		return resp, nil
 	}
@@ -343,15 +349,6 @@ func customErrorHandler(resp *http.Response, err error, numTries int) (*http.Res
 		err = urlErr.Err
 	}
 	return nil, fmt.Errorf("request failed after %d attempts: %w", numTries, err)
-}
-
-// methodAndURL returns the request's method and URL as net/http writes them in its errors: `Get "https://..."`.
-func methodAndURL(req *http.Request) string {
-	method := req.Method
-	if method == "" {
-		method = http.MethodGet
-	}
-	return fmt.Sprintf("%s %q", method[:1]+strings.ToLower(method[1:]), req.URL.Redacted())
 }
 
 // Logger is used to log messages from retryablehttp.Client to tflog.
