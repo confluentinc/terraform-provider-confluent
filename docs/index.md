@@ -194,7 +194,7 @@ Requests to the API keys, IAM, RBAC, Connect and Org APIs, where large configura
 
 -> **Note:** `max_retries` must be at least `4`.
 
--> **Note:** If a large `terraform plan` or `terraform apply` still fails with `429 Too Many Requests`, lower Terraform's `-parallelism` (the default is 10) or raise `max_retries`. Each extra retry can wait about 30 seconds, so with `max_retries = 20` the provider can take about 8 minutes to report an API that stays rate-limited.
+-> **Note:** If a large `terraform plan` or `terraform apply` still fails with `429 Too Many Requests`, lower Terraform's `-parallelism` (the default is 10) or raise `max_retries`. Each extra retry can wait about 30 seconds, so with `max_retries = 20` the provider can take about 8 minutes to report an API that stays rate-limited. Retries also stop when the operation reaches its time limit (see [Timeouts](#timeouts)), so raising `max_retries` beyond what fits in that time has no effect.
 
 -> **Note:** Before each retry the provider waits a random time (jitter), so that requests that failed at the same time don't all retry at the same moment. A request that gets `429 Too Many Requests` or `503 Service Unavailable` waits a random 1–2 seconds before the first retry. Each later wait is about 1.6 times longer, up to 15–30 seconds, and never shorter than the `Retry-After` response header asks. A `Retry-After` of 30 seconds or more gets up to 20% extra. If `Retry-After` asks for more than 10 minutes, or for longer than the operation time left before its timeout, the provider doesn't retry and returns the error at once. Other server and network errors wait about 1 second before the first retry, then each wait is 1.6 times longer, up to 30 seconds, plus up to 20%.
 
