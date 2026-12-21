@@ -6,6 +6,8 @@ import (
 	"math"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/hashicorp/go-retryablehttp"
@@ -203,9 +205,11 @@ func WithMaxRetries(maxRetries int) RetryableClientFactoryOption {
 	}
 }
 
-// rateLimitedAPIMaxRetries gives the Connect, IAM, API keys and RBAC clients extra retries for 429s under load.
-func rateLimitedAPIMaxRetries(configuredMaxRetries int) int {
-	return max(configuredMaxRetries, rateLimitedAPIMinMaxRetries)
+// maxRetriesWithFloor returns max_retries, but at least floor, for clients that need more retries than the default:
+// API keys, IAM, RBAC, Org, and Connect, which large configurations most often rate-limit.
+// A lower max_retries doesn't lower their retries.
+func maxRetriesWithFloor(configuredMaxRetries, floor int) int {
+	return max(configuredMaxRetries, floor)
 }
 
 func NewRetryableClientFactory(ctx context.Context, opts ...RetryableClientFactoryOption) *RetryableClientFactory {
@@ -221,16 +225,14 @@ func NewRetryableClientFactory(ctx context.Context, opts ...RetryableClientFacto
 // CreateRetryableClient creates retryable HTTP client that performs automatic retries with exponential backoff for 429
 // and 5** (except 501) errors. Otherwise, the response is returned and left to the caller to interpret.
 func (f RetryableClientFactory) CreateRetryableClient() *http.Client {
-	// Implicitly using default retry configuration
-	// under the assumption is it's OK to spend retrying a single HTTP call around 9-11 seconds in total for 5xx and
-	// network errors: 1 + 1.6 + 2.56 + 4.096, plus up to 20% jitter. 429/503 waits are random and grow (rateLimitBackoff),
-	// with Retry-After as a floor: 9-18.5 seconds in total with 4 retries, about 2-4 minutes with 12.
-	// Connect, IAM, API keys and RBAC clients retry at least 12 times.
-	// An exponential backoff equation for 5xx and network errors (retryBackoff):
+	// max_retries defaults to 6, so by default a single HTTP call spends about 26 seconds retrying a 5xx or a connection
+	// error in total: 1 + 1.6 + 2.56 + 4.096 + 6.55 + 10.49
+	// API keys, IAM, RBAC and Connect clients retry at least 12 times, and Org at least 9.
+	// An exponential backoff equation (retryBackoff):
 	// retryWaitMax = math.Pow(retryExponentialBackoffFactor, float64(attemptNum)) * float64(retryWaitMin)
 	// defaultRetryWaitMin = 1 * time.Second
 	// defaultRetryWaitMax = 30 * time.Second
-	// defaultRetryMax     = 4
+	// A Retry-After longer than retryAfterWaitMax, or longer than the time before timeout, is returned without a retry (providerRetryPolicy)
 
 	retryClient := retryablehttp.NewClient()
 	logger := retryClientLogger{f.ctx}
@@ -240,8 +242,8 @@ func (f RetryableClientFactory) CreateRetryableClient() *http.Client {
 	}
 
 	retryClient.ErrorHandler = customErrorHandler
-	// Note each attempt's outcome for client analytics; the decision is still DefaultRetryPolicy's.
-	retryClient.CheckRetry = recordingRetryPolicy(retryablehttp.DefaultRetryPolicy)
+	// Note each attempt's outcome for client analytics; the decision is providerRetryPolicy's.
+	retryClient.CheckRetry = recordingRetryPolicy(providerRetryPolicy)
 	retryClient.Backoff = rateLimitBackoff
 
 	// Create a logger for retryablehttp
@@ -288,6 +290,21 @@ func parseRetryAfter(resp *http.Response) (time.Duration, bool) {
 	return retryAfter, retryAfter >= 0
 }
 
+// providerRetryPolicy decides whether to retry a request. It wraps DefaultRetryPolicy, with extra rules for Retry-after.
+func providerRetryPolicy(ctx context.Context, resp *http.Response, err error) (bool, error) {
+	retry, checkErr := retryablehttp.DefaultRetryPolicy(ctx, resp, err)
+	retryAfter, ok := parseRetryAfter(resp)
+	if !retry || checkErr != nil || !ok {
+		return retry, checkErr
+	}
+	longestWait := retryAfterWaitMax
+	// Stop any retry if it asks to wait longer than retryAfterWaitMax or than the time left before ctx's deadline.
+	if deadline, hasDeadline := ctx.Deadline(); hasDeadline {
+		longestWait = min(longestWait, time.Until(deadline))
+	}
+	return retryAfter <= longestWait, nil
+}
+
 // jitteredBackoff adds up to 20% to retryBackoff's wait.
 func jitteredBackoff(minWait, maxWait time.Duration, attemptNum int, resp *http.Response) time.Duration {
 	return withJitter(retryBackoff(minWait, maxWait, attemptNum, resp))
@@ -321,37 +338,34 @@ func rateLimitBackoff(minWait, maxWait time.Duration, attemptNum int, resp *http
 	return lower + rand.N(upper-lower+1)
 }
 
-func customErrorHandler(resp *http.Response, err error, retries int) (*http.Response, error) {
-	if resp != nil {
-		body := resp.Body
-		defer body.Close()
-		if resp.StatusCode == 429 {
-			return customErrorHandlerCode(resp, err, retries, "received HTTP 429 Too Many Requests")
-		} else if resp.StatusCode == 500 {
-			return customErrorHandlerCode(resp, err, retries, "received HTTP 500 Internal Server Error")
-		} else if resp.StatusCode == 501 {
-			return customErrorHandlerCode(resp, err, retries, "received HTTP 501 Not Implemented")
-		} else if resp.StatusCode == 502 {
-			return customErrorHandlerCode(resp, err, retries, "received HTTP 502 Bad Gateway")
-		} else if resp.StatusCode == 503 {
-			return customErrorHandlerCode(resp, err, retries, "received HTTP 503 Service Unavailable")
-		} else if resp.StatusCode == 504 {
-			return customErrorHandlerCode(resp, err, retries, "received HTTP 504 Gateway Timeout")
-		} else if resp.StatusCode == 505 {
-			return customErrorHandlerCode(resp, err, retries, "received HTTP 505 HTTP Version Not Supported")
-		} else if resp.StatusCode > 505 && resp.StatusCode < 600 {
-			return customErrorHandlerCode(resp, err, retries, "received HTTP 5xx error")
+// customErrorHandler runs when a request stops retrying. If the request was retried, its error reads
+// `Get "https://...": request failed after N attempts: ` followed by the response's status or the request's error.
+func customErrorHandler(resp *http.Response, err error, numTries int) (*http.Response, error) {
+	// When retries run out and the last attempt got a response (429/5xx) with no error (e.g. timeout),
+	// return the response and let the SDK build the error with the API's detail.
+	if err == nil && resp != nil {
+		if resp.Request != nil && numTries > 1 {
+			// Name the request's method and URL as net/http does in its errors: `Get "https://..."`.
+			method := resp.Request.Method
+			if method == "" {
+				method = http.MethodGet
+			}
+			method = method[:1] + strings.ToLower(method[1:])
+			resp.Status = fmt.Sprintf("%s %q: request failed after %d attempts: %s", method, resp.Request.URL.Redacted(), numTries, resp.Status)
 		}
+		return resp, nil
 	}
-	return resp, err
-}
-
-func customErrorHandlerCode(resp *http.Response, err error, retries int, text string) (*http.Response, error) {
-	if err == nil {
-		return resp, fmt.Errorf(text+": (URL: %s, Method: %s, Retries: %d)", resp.Request.URL, resp.Request.Method, retries)
-	} else {
-		return resp, fmt.Errorf(text+": %v (URL: %s, Method: %s, Retries: %d)", err, resp.Request.URL, resp.Request.Method, retries)
+	if resp != nil {
+		_ = resp.Body.Close()
 	}
+	if numTries <= 1 {
+		return nil, err
+	}
+	// Strip the duplicate method and URL: net/http adds `Get "https://...": ` again outside this error.
+	if urlErr, ok := err.(*url.Error); ok {
+		err = urlErr.Err
+	}
+	return nil, fmt.Errorf("request failed after %d attempts: %w", numTries, err)
 }
 
 // Logger is used to log messages from retryablehttp.Client to tflog.

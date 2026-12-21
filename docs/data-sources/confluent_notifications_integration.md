@@ -45,15 +45,12 @@ In addition to the preceding arguments, the following attributes are exported:
 - `api_version` - (String) API Version defines the schema version of this representation of a resource.
 - `kind` - (String) Kind defines the object this REST resource represents.
 - `resource_name` - (String) The Confluent Resource Name of the Integration.
-- `slack_target` - (Configuration Block) Supports the following:
-    - `webhook_url` - (String) Slack Webhook URL for the particular Slack channel
+- `slack_target` - (Configuration Block) Present when the integration targets Slack. The API doesn't return the webhook URL, so the block has no attributes.
 - `role_email_target` - (Configuration Block) Supports the following:
     - `role_name` - (String) name of the role
 - `user_email_target` - (Configuration Block) Supports the following:
     - `user` - (String) Reference to the user
-- `webhook_target` - (Configuration Block) Supports the following:
-    - `url` - (String) URL endpoint for the webhook
-- `ms_teams_target` - (Configuration Block) Supports the following:
-    - `webhook_url` - (String) MS Teams Webhook URL for the particular team channel
+- `webhook_target` - (Configuration Block) Present when the integration targets a webhook. The API doesn't return the URL, so the block has no attributes.
+- `ms_teams_target` - (Configuration Block) Present when the integration targets MS Teams. The API doesn't return the webhook URL, so the block has no attributes.
 - `in_app_target` - (Configuration Block) Supports the following:
     - `user` - (String) Reference to the user the in-app target belongs to.
