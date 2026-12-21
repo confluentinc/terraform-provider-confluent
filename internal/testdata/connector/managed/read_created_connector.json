@@ -5,7 +5,6 @@
     "cloud.environment": "stag",
     "cloud.provider": "aws",
     "connector.class": "DatagenSourceInternal",
-    "kafka.auth.mode": "KAFKA_API_KEY",
     "kafka.api.key": "test-kafka-api-key",
     "kafka.api.secret": "test-kafka-api-secret",
     "kafka.endpoint": "SASL_SSL://pkc-abc456.us-east-1.aws.confluent.cloud:9092",
