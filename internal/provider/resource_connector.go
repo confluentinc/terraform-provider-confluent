@@ -170,13 +170,12 @@ func connectorCreate(ctx context.Context, d *schema.ResourceData, meta interface
 	if err != nil {
 		return diag.Errorf("error creating Connector %q: %s", displayName, createDescriptiveError(err, resp))
 	}
-	// There's no ID attribute in createdConnector, so we have to send another request to a different endpoint to get a connector object with ID attribute
 	SleepIfNotTestMode(connectAPIWaitAfterCreate, meta.(*Client).isAcceptanceTestMode, meta.(*Client).isLiveProductionTestMode)
-	createdConnectorWithId, resp, err := executeConnectorRead(c.connectV1ApiContext(ctx), c, displayName, environmentId, clusterId)
+	createdConnectorId, resp, err := readConnectorId(c.connectV1ApiContext(ctx), c, displayName, environmentId, clusterId)
 	if err != nil {
 		return diag.Errorf("error creating Connector %q: error reading created Connector: %s", displayName, createDescriptiveError(err, resp))
 	}
-	d.SetId(createdConnectorWithId.Id.GetId())
+	d.SetId(createdConnectorId)
 
 	if err := waitForConnectorToProvision(c.connectV1ApiContext(ctx), c, displayName, environmentId, clusterId, d.Timeout(schema.TimeoutCreate)); err != nil {
 		return diag.Errorf("error waiting for Connector %q to provision: %s", displayName, createDescriptiveError(err, resp))
@@ -240,7 +239,6 @@ func executeConnectorStatusCreate(ctx context.Context, c *Client, displayName, e
 }
 
 // executeConnectorRead finds a connector, together with its ID, by paging through the connector list.
-// Only create and import use it, because they don't have the connector's ID yet.
 func executeConnectorRead(ctx context.Context, c *Client, displayName, environmentId, clusterId string) (connectv1.ConnectV1ConnectorExpansion, *http.Response, error) {
 	pageToken := ""
 	seenTokens := map[string]bool{}
@@ -250,8 +248,8 @@ func executeConnectorRead(ctx context.Context, c *Client, displayName, environme
 			req = req.PageToken(pageToken)
 		}
 		connectors, resp, err := req.Execute()
-		if ResponseHasExpectedStatusCode(resp, http.StatusForbidden) {
-			return *connectv1.NewConnectV1ConnectorExpansionWithDefaults(), resp, err
+		if err == nil && ResponseHasExpectedStatusCode(resp, http.StatusForbidden) {
+			err = fmt.Errorf("listing connectors: %s", resp.Status)
 		}
 		if err != nil {
 			return *connectv1.NewConnectV1ConnectorExpansionWithDefaults(), resp, createDescriptiveError(err, resp)
@@ -272,8 +270,7 @@ func executeConnectorRead(ctx context.Context, c *Client, displayName, environme
 }
 
 // nextConnectorsPageToken returns the token for the next page of a connector list, or "" after the last page.
-// A page can be short or empty, so the header is the only end-of-list signal. seenTokens holds every token
-// returned so far in this listing; a repeated one means the server is cycling.
+// A repeated token is an error.
 func nextConnectorsPageToken(resp *http.Response, seenTokens map[string]bool) (string, error) {
 	nextToken := resp.Header.Get(listConnectorsNextPageTokenHeader)
 	if nextToken == "" {
@@ -286,15 +283,41 @@ func nextConnectorsPageToken(resp *http.Response, seenTokens map[string]bool) (s
 	return nextToken, nil
 }
 
-// executeConnectorGet reads a single connector with one request, whatever the number of connectors in the cluster.
-// The response carries the connector's ID and status. If it carries no status, or no connector state in it, the status is read with a second request.
-func executeConnectorGet(ctx context.Context, c *Client, displayName, environmentId, clusterId string) (connectv1.ConnectV1Connector, string, *http.Response, error) {
+func getConnector(ctx context.Context, c *Client, displayName, environmentId, clusterId string) (connectv1.ConnectV1Connector, *http.Response, error) {
 	connector, resp, err := c.connectV1Client.ConnectorsConnectV1Api.ReadConnectv1Connector(c.connectV1ApiContext(ctx), displayName, environmentId, clusterId).Execute()
 	if err == nil && ResponseHasExpectedStatusCode(resp, http.StatusForbidden) {
 		err = fmt.Errorf("connector %q: %s", displayName, resp.Status)
 	}
 	if err != nil {
-		return connectv1.ConnectV1Connector{}, "", resp, createDescriptiveError(err, resp)
+		return connectv1.ConnectV1Connector{}, resp, createDescriptiveError(err, resp)
+	}
+	return connector, resp, nil
+}
+
+// readConnectorId returns a connector's ID from the single-connector GET or, if it has none, from the connector list.
+func readConnectorId(ctx context.Context, c *Client, displayName, environmentId, clusterId string) (string, *http.Response, error) {
+	connector, resp, err := getConnector(ctx, c, displayName, environmentId, clusterId)
+	if err != nil {
+		return "", resp, err
+	}
+	if id := connector.GetId(); id != "" {
+		return id, resp, nil
+	}
+	listed, resp, err := executeConnectorRead(ctx, c, displayName, environmentId, clusterId)
+	if err != nil {
+		return "", resp, err
+	}
+	if listed.Id.GetId() == "" {
+		return "", resp, fmt.Errorf("connector %q has no id", displayName)
+	}
+	return listed.Id.GetId(), resp, nil
+}
+
+// executeConnectorGet reads a connector and its state. It calls /status only when the GET has no state.
+func executeConnectorGet(ctx context.Context, c *Client, displayName, environmentId, clusterId string) (connectv1.ConnectV1Connector, string, *http.Response, error) {
+	connector, resp, err := getConnector(ctx, c, displayName, environmentId, clusterId)
+	if err != nil {
+		return connectv1.ConnectV1Connector{}, "", resp, err
 	}
 	if connector.Status != nil && connector.Status.Connector.State != "" {
 		return connector, connector.Status.Connector.State, resp, nil
@@ -309,8 +332,7 @@ func executeConnectorGet(ctx context.Context, c *Client, displayName, environmen
 	return connector, status.Connector.State, resp, nil
 }
 
-// withoutUnsetKafkaAuthConfigs drops the Kafka auth configs the single-connector GET returns unmasked
-// (the list masks them and extractNonsensitiveConfigs then drops them), unless the user set them in config_nonsensitive.
+// withoutUnsetKafkaAuthConfigs drops the Kafka auth configs the single-connector GET returns unmasked, unless the user set them in config_nonsensitive.
 func withoutUnsetKafkaAuthConfigs(config map[string]string, userNonsensitiveConfig map[string]interface{}) map[string]string {
 	filtered := make(map[string]string, len(config))
 	for name, value := range config {
@@ -369,29 +391,26 @@ func readConnectorAndSetAttributes(ctx context.Context, d *schema.ResourceData, 
 	return []*schema.ResourceData{d}, nil
 }
 
-// fetchConnector returns the connector's ID, config and state. A refresh reads the single connector and never lists
-// the cluster: the ID comes from the response, or from state if the response has none. Import starts from
-// "<env ID>/<cluster ID>/<name>" and the ID is only known after create, so those find the connector, and its ID,
-// in the connector list.
+// fetchConnector returns the connector's ID, config and state. The ID comes from the GET, then from state, then from the connector list.
 func fetchConnector(ctx context.Context, c *Client, d *schema.ResourceData, displayName, environmentId, clusterId string) (string, map[string]string, string, *http.Response, error) {
-	if connectorId := d.Id(); connectorId != "" && !strings.Contains(connectorId, "/") {
-		connector, state, resp, err := executeConnectorGet(ctx, c, displayName, environmentId, clusterId)
-		if err != nil {
-			return "", nil, "", resp, err
-		}
-		if id := connector.GetId(); id != "" {
-			connectorId = id
-		}
-		userNonsensitiveConfig, _ := d.Get(paramNonSensitiveConfig).(map[string]interface{})
-		return connectorId, withoutUnsetKafkaAuthConfigs(connector.GetConfig(), userNonsensitiveConfig), state, resp, nil
-	}
-
-	connector, resp, err := executeConnectorRead(ctx, c, displayName, environmentId, clusterId)
+	connector, state, resp, err := executeConnectorGet(ctx, c, displayName, environmentId, clusterId)
 	if err != nil {
 		return "", nil, "", resp, err
 	}
-	status := connector.Status.GetConnector()
-	return connector.Id.GetId(), connector.Info.GetConfig(), status.GetState(), resp, nil
+	connectorId := connector.GetId()
+	if connectorId == "" {
+		if idInState := d.Id(); idInState != "" && !strings.Contains(idInState, "/") {
+			connectorId = idInState
+		} else {
+			listed, listResp, err := executeConnectorRead(ctx, c, displayName, environmentId, clusterId)
+			if err != nil {
+				return "", nil, "", listResp, err
+			}
+			connectorId = listed.Id.GetId()
+		}
+	}
+	userNonsensitiveConfig, _ := d.Get(paramNonSensitiveConfig).(map[string]interface{})
+	return connectorId, withoutUnsetKafkaAuthConfigs(connector.GetConfig(), userNonsensitiveConfig), state, resp, nil
 }
 
 func setConnectorAttributes(d *schema.ResourceData, connectorId string, config map[string]string, state, environmentId, clusterId string) (*schema.ResourceData, error) {

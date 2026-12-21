@@ -95,8 +95,7 @@ func TestNextConnectorsPageToken(t *testing.T) {
 	require.Error(t, err)
 }
 
-// connectorsFake serves the Connect v1 routes the connector resource uses. Its connector list returns one connector
-// per page, with the target connector on the last page, so a client that doesn't follow X-Next-Page-Token can't find it.
+// connectorsFake serves the Connect v1 routes the connector resource uses. Its connector list has the target connector on the last page.
 type connectorsFake struct {
 	listCalls   atomic.Int64
 	getCalls    atomic.Int64
@@ -179,7 +178,7 @@ func newConnectorsFake(t *testing.T) *connectorsFake {
 	return f
 }
 
-// expansion returns a list entry; like the real list it masks the Kafka auth configs.
+// expansion returns a list entry with the Kafka auth configs masked.
 func (f *connectorsFake) expansion(name, id string) map[string]any {
 	f.mu.Lock()
 	config := map[string]string{}
@@ -231,8 +230,7 @@ func TestExecuteConnectorReadNotFoundAfterLastPage(t *testing.T) {
 	require.Equal(t, int64(2), f.listCalls.Load())
 }
 
-// A refresh of an existing connector must read it by name; listing the cluster once per resource is what
-// rate limits large Terraform configurations. Create and import still list, because they don't know the ID yet.
+// Create, refresh and import read the connector by name and do not list the cluster.
 func TestAccConnectorRefreshReadsSingleConnector(t *testing.T) {
 	f := newConnectorsFake(t)
 	resourceLabel := "confluent_connector.test"
@@ -247,19 +245,17 @@ func TestAccConnectorRefreshReadsSingleConnector(t *testing.T) {
 				Check: resource.ComposeTestCheckFunc(
 					resource.TestCheckResourceAttr(resourceLabel, paramId, fakeConnectorId),
 					resource.TestCheckResourceAttr(resourceLabel, paramStatus, "RUNNING"),
-					// The unmasked Kafka auth configs from the GET stay out of the state, as they did with the list.
 					resource.TestCheckResourceAttr(resourceLabel, fmt.Sprintf("%s.%%", paramNonSensitiveConfig), "3"),
 					resource.TestCheckNoResourceAttr(resourceLabel, fmt.Sprintf("%s.kafka.api.key", paramNonSensitiveConfig)),
 					resource.TestCheckNoResourceAttr(resourceLabel, fmt.Sprintf("%s.kafka.auth.mode", paramNonSensitiveConfig)),
 					func(*terraform.State) error {
 						listCallsAfterCreate, getCallsAfterCreate, statusCallsAfterCreate = f.listCalls.Load(), f.getCalls.Load(), f.statusCalls.Load()
-						require.Equal(t, int64(2), listCallsAfterCreate, "create looks up the ID in the list, following the next page token")
+						require.Zero(t, listCallsAfterCreate, "create takes the ID from the GET, not from the list")
 						return nil
 					},
 				),
 			},
 			{
-				// Terraform refreshes the resource and plans: no diff, and no list call.
 				Config: fakeConnectorConfig(f.server.URL),
 				Check: func(*terraform.State) error {
 					require.Equal(t, listCallsAfterCreate, f.listCalls.Load(), "refresh must not list the connectors")
@@ -274,6 +270,10 @@ func TestAccConnectorRefreshReadsSingleConnector(t *testing.T) {
 				ImportStateVerify:       true,
 				ImportStateVerifyIgnore: []string{paramSensitiveConfig, paramOffsetsConfig},
 				ImportStateId:           fmt.Sprintf("%s/%s/%s", fakeEnvironmentId, fakeClusterId, fakeConnectorName),
+				ImportStateCheck: func([]*terraform.InstanceState) error {
+					require.Equal(t, listCallsAfterCreate, f.listCalls.Load(), "import takes the ID from the GET, not from the list")
+					return nil
+				},
 			},
 		},
 	})
@@ -331,7 +331,7 @@ func pagedNamesServer(t *testing.T, pages map[string]struct {
 }
 
 func TestLoadConnectorsFollowsNextPageToken(t *testing.T) {
-	// The first page is empty and still carries a token, as on devel.
+	// The first page is empty and still carries a token.
 	client := pagedNamesServer(t, map[string]struct {
 		next  string
 		names []string
@@ -362,7 +362,7 @@ func TestLoadConnectorsRejectsCyclingPageTokens(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestLoadConnectorsReturnsErrorOnForbiddenWithoutSDKError(t *testing.T) {
+func TestLoadConnectorsReturnsErrorOnForbidden(t *testing.T) {
 	path := fmt.Sprintf("/connect/v1/environments/%s/clusters/%s/connectors", fakeEnvironmentId, fakeClusterId)
 	mux := http.NewServeMux()
 	calls := 0
@@ -382,32 +382,135 @@ func TestLoadConnectorsReturnsErrorOnForbiddenWithoutSDKError(t *testing.T) {
 
 	names, err := loadConnectorsByEnvironmentIdAndKafkaClusterId(context.Background(), &Client{connectV1Client: connectv1.NewAPIClient(cfg)}, fakeEnvironmentId, fakeClusterId)
 
-	// A failure on a later page must not look like a short, successful listing.
 	require.Error(t, err)
 	require.Nil(t, names)
 }
 
-func TestFetchConnectorListPathToleratesMissingStatus(t *testing.T) {
-	// The list entry carries an ID and config but no status, as the SDK default for a 403 does.
+// connectorsListServer serves the GET and status the test gives it, plus a connector list, and counts the list calls.
+func connectorsListServer(t *testing.T, get, status http.HandlerFunc, listCalls *atomic.Int64) *Client {
+	t.Helper()
+	base := fmt.Sprintf("/connect/v1/environments/%s/clusters/%s/connectors", fakeEnvironmentId, fakeClusterId)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+base, func(w http.ResponseWriter, r *http.Request) {
+		listCalls.Add(1)
+		writeFakeJSON(w, http.StatusOK, map[string]any{fakeConnectorName: map[string]any{
+			"id":   map[string]string{"id": "lcc-listed", "id_type": "ID"},
+			"info": map[string]any{"name": fakeConnectorName, "type": "source", "config": map[string]string{"name": fakeConnectorName}},
+		}})
+	})
+	mux.HandleFunc("GET "+base+"/{name}", get)
+	mux.HandleFunc("GET "+base+"/{name}/status", status)
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	cfg := connectv1.NewConfiguration()
+	cfg.Servers = connectv1.ServerConfigurations{{URL: server.URL}}
+	return &Client{connectV1Client: connectv1.NewAPIClient(cfg)}
+}
+
+func TestFetchConnectorListsOnlyWhenGetHasNoId(t *testing.T) {
+	config := map[string]string{"name": fakeConnectorName}
+	for name, c := range map[string]struct {
+		getId         string
+		stateId       string
+		wantId        string
+		wantListCalls int64
+	}{
+		"import, id in the GET":                    {fakeConnectorId, "", fakeConnectorId, 0},
+		"import, no id in the GET":                 {"", "", "lcc-listed", 1},
+		"import by path, no id in the GET":         {"", fmt.Sprintf("%s/%s/%s", fakeEnvironmentId, fakeClusterId, fakeConnectorName), "lcc-listed", 1},
+		"refresh, no id in the GET keeps state id": {"", fakeConnectorId, fakeConnectorId, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			listCalls := atomic.Int64{}
+			client := connectorsListServer(t, connectorGetWithIdAndStatus(c.getId, "RUNNING", config), runningStatus, &listCalls)
+			d := schema.TestResourceDataRaw(t, connectorResource().Schema, map[string]any{})
+			d.SetId(c.stateId)
+
+			id, _, state, _, err := fetchConnector(context.Background(), client, d, fakeConnectorName, fakeEnvironmentId, fakeClusterId)
+
+			require.NoError(t, err)
+			require.Equal(t, c.wantId, id)
+			require.Equal(t, "RUNNING", state)
+			require.Equal(t, c.wantListCalls, listCalls.Load())
+		})
+	}
+}
+
+func TestReadConnectorIdOnCreate(t *testing.T) {
+	config := map[string]string{"name": fakeConnectorName}
+	for name, c := range map[string]struct {
+		getId         string
+		wantId        string
+		wantListCalls int64
+	}{
+		"id in the GET":    {fakeConnectorId, fakeConnectorId, 0},
+		"no id in the GET": {"", "lcc-listed", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			listCalls := atomic.Int64{}
+			client := connectorsListServer(t, connectorGetWithIdAndStatus(c.getId, "", config), runningStatus, &listCalls)
+
+			id, _, err := readConnectorId(context.Background(), client, fakeConnectorName, fakeEnvironmentId, fakeClusterId)
+
+			require.NoError(t, err)
+			require.Equal(t, c.wantId, id)
+			require.Equal(t, c.wantListCalls, listCalls.Load())
+		})
+	}
+}
+
+func TestReadConnectorIdReturnsErrorWhenNoIdAnywhere(t *testing.T) {
+	base := fmt.Sprintf("/connect/v1/environments/%s/clusters/%s/connectors", fakeEnvironmentId, fakeClusterId)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+base, func(w http.ResponseWriter, r *http.Request) {
+		writeFakeJSON(w, http.StatusOK, map[string]any{fakeConnectorName: map[string]any{
+			"info": map[string]any{"name": fakeConnectorName, "type": "source", "config": map[string]string{"name": fakeConnectorName}},
+		}})
+	})
+	mux.HandleFunc("GET "+base+"/{name}", connectorGetWithIdAndStatus("", "", map[string]string{"name": fakeConnectorName}))
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	cfg := connectv1.NewConfiguration()
+	cfg.Servers = connectv1.ServerConfigurations{{URL: server.URL}}
+	client := &Client{connectV1Client: connectv1.NewAPIClient(cfg)}
+
+	id, _, err := readConnectorId(context.Background(), client, fakeConnectorName, fakeEnvironmentId, fakeClusterId)
+
+	require.Error(t, err)
+	require.Empty(t, id)
+}
+
+func TestReadConnectorIdOnCreateReturnsErrorWhenGetFails(t *testing.T) {
+	for _, code := range []int{http.StatusNotFound, http.StatusForbidden, http.StatusInternalServerError} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			listCalls := atomic.Int64{}
+			client := connectorsListServer(t, statusReturning(code), runningStatus, &listCalls)
+
+			id, resp, err := readConnectorId(context.Background(), client, fakeConnectorName, fakeEnvironmentId, fakeClusterId)
+
+			require.Error(t, err)
+			require.Empty(t, id)
+			require.Equal(t, code, resp.StatusCode)
+			require.Zero(t, listCalls.Load(), "a failed GET must not fall back to the list")
+		})
+	}
+}
+
+func TestExecuteConnectorReadReturnsErrorOnForbidden(t *testing.T) {
 	path := fmt.Sprintf("/connect/v1/environments/%s/clusters/%s/connectors", fakeEnvironmentId, fakeClusterId)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
-		writeFakeJSON(w, http.StatusOK, map[string]any{"no_status": map[string]any{
-			"id":   map[string]string{"id": "lcc-1", "id_type": "ID"},
-			"info": map[string]any{"name": "no_status", "type": "source", "config": map[string]string{"name": "no_status"}},
-		}})
+		writeFakeJSON(w, http.StatusForbidden, map[string]string{"message": "forbidden"})
 	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	cfg := connectv1.NewConfiguration()
 	cfg.Servers = connectv1.ServerConfigurations{{URL: server.URL}}
-	d := schema.TestResourceDataRaw(t, connectorResource().Schema, map[string]any{})
 
-	id, _, state, _, err := fetchConnector(context.Background(), &Client{connectV1Client: connectv1.NewAPIClient(cfg)}, d, "no_status", fakeEnvironmentId, fakeClusterId)
+	_, resp, err := executeConnectorRead(context.Background(), &Client{connectV1Client: connectv1.NewAPIClient(cfg)}, fakeConnectorName, fakeEnvironmentId, fakeClusterId)
 
-	require.NoError(t, err)
-	require.Equal(t, "lcc-1", id)
-	require.Empty(t, state)
+	require.Error(t, err)
+	require.Equal(t, http.StatusForbidden, resp.StatusCode)
 }
 
 // singleConnectorServer serves only the single-connector GET and its status, with the handlers the test gives it.
@@ -462,6 +565,22 @@ func TestRefreshRemovesConnectorDeletedOutsideTerraform(t *testing.T) {
 	require.Nil(t, got)
 	require.Empty(t, d.Id(), "a connector that is gone on the server must be dropped from state")
 	require.Zero(t, statusCalls.Load(), "the status is not read once the connector is missing")
+}
+
+// A GET without status makes refresh read /status; a 404 or 403 there drops the connector from state.
+func TestRefreshRemovesConnectorWhenStatusFallbackIsNotFoundOrForbidden(t *testing.T) {
+	for _, code := range []int{http.StatusNotFound, http.StatusForbidden} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			client := singleConnectorServer(t, connectorGetWithIdAndStatus(fakeConnectorId, "", map[string]string{"name": fakeConnectorName}), statusReturning(code))
+			d := connectorInState(t, map[string]any{"name": fakeConnectorName})
+
+			got, err := readConnectorAndSetAttributes(context.Background(), d, client, fakeConnectorName, fakeEnvironmentId, fakeClusterId)
+
+			require.NoError(t, err)
+			require.Nil(t, got)
+			require.Empty(t, d.Id(), "a connector whose /status is not found must be dropped from state")
+		})
+	}
 }
 
 func TestRefreshKeepsConnectorWhenStatusReadFails(t *testing.T) {

@@ -64,6 +64,17 @@ func TestAccManagedConnector(t *testing.T) {
 		)
 	_ = wiremockClient.StubFor(createConnectorStub)
 
+	// This GET has no ID, so create finds it in the list.
+	createdSingleConnectorWithoutIdResponse, _ := os.ReadFile("../testdata/connector/managed/read_created_connector.json")
+	_ = wiremockClient.StubFor(wiremock.Get(wiremock.URLPathEqualTo("/connect/v1/environments/env-1j3m9j/clusters/lkc-vnwdjz/connectors/test_connector")).
+		InScenario(connectorScenarioName).
+		WhenScenarioStateIs(scenarioStateManagedConnectorHasBeenCreating).
+		WillReturn(
+			string(createdSingleConnectorWithoutIdResponse),
+			contentTypeJSONHeader,
+			http.StatusOK,
+		))
+
 	createdConnectorResponse, _ := os.ReadFile("../testdata/connector/managed/read_created_connectors.json")
 	readCreatedConnectorsStub := wiremock.Get(wiremock.URLPathEqualTo("/connect/v1/environments/env-1j3m9j/clusters/lkc-vnwdjz/connectors")).
 		WithQueryParam("expand", wiremock.EqualTo("info,status,id")).
@@ -101,7 +112,6 @@ func TestAccManagedConnector(t *testing.T) {
 		)
 	_ = wiremockClient.StubFor(readRunningConnectorStub1)
 
-	// Refreshing an existing connector reads it by name instead of listing the cluster. The GET returns the Kafka auth configs unmasked.
 	createdSingleConnectorResponse, _ := os.ReadFile("../testdata/connector/managed/read_created_connector.json")
 	readCreatedConnectorStub := wiremock.Get(wiremock.URLPathEqualTo("/connect/v1/environments/env-1j3m9j/clusters/lkc-vnwdjz/connectors/test_connector")).
 		InScenario(connectorScenarioName).
