@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -444,6 +445,34 @@ func TestNewRetryableClientFactory(t *testing.T) {
 			t.Errorf("expected maxRetries 7 (last option wins), got %d", *factory.maxRetries)
 		}
 	})
+}
+
+func TestCreateRetryableClientReusesConnections(t *testing.T) {
+	var newConns atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			newConns.Add(1)
+		}
+	}
+	server.Start()
+	defer server.Close()
+
+	for i := 0; i < 3; i++ {
+		client := NewRetryableClientFactory(context.Background()).CreateRetryableClient()
+		resp, err := client.Get(server.URL)
+		if err != nil {
+			t.Fatalf("request %d failed: %v", i, err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
+
+	if got := newConns.Load(); got != 1 {
+		t.Errorf("expected the clients to share one connection, got %d", got)
+	}
 }
 
 // ---------------------------------------------------------------------------

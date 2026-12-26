@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hashicorp/go-cleanhttp"
 	"github.com/hashicorp/go-retryablehttp"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 
@@ -212,6 +213,14 @@ func maxRetriesWithFloor(configuredMaxRetries, floor int) int {
 	return max(configuredMaxRetries, floor)
 }
 
+// sharedRetryableTransport holds the connection pool for every client built by
+// CreateRetryableClient. Each data-plane operation builds its own client with
+// its own retry policy, but the connection pool lives in the transport: a new
+// transport per client means every operation opens a new TCP/TLS connection
+// and leaves it idle until it times out. Sharing one pooled transport lets all
+// of them to the same endpoint reuse connections.
+var sharedRetryableTransport = cleanhttp.DefaultPooledTransport()
+
 func NewRetryableClientFactory(ctx context.Context, opts ...RetryableClientFactoryOption) *RetryableClientFactory {
 	c := &RetryableClientFactory{
 		ctx: ctx,
@@ -235,6 +244,7 @@ func (f RetryableClientFactory) CreateRetryableClient() *http.Client {
 	// A Retry-After longer than retryAfterWaitMax, or longer than the time before timeout, is returned without a retry (providerRetryPolicy)
 
 	retryClient := retryablehttp.NewClient()
+	retryClient.HTTPClient.Transport = sharedRetryableTransport
 	logger := retryClientLogger{f.ctx}
 
 	if f.maxRetries != nil {
